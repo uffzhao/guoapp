@@ -190,3 +190,23 @@
 - 证据归档：`build/verify/r10_01_explore.png`、`r10_04_detail.png`、`r10_06_playing.png`、`r10_07_playing_8s.png`、`r10_logcat.txt`。
 - 未修改任何业务源码或构建脚本。
 - 结论：红果鉴 App 在本机模拟器 emulator-5554 上可正常启动、加载红果目录并成功播放视频（第 8 集播放中，进度持续推进）。
+
+## Round 11
+
+- 应要求对本机模拟器重新执行端到端验证（构建产物复用 Round 2 的 `app-arm64-v8a-release.apk` 31MB），全部 AC 通过。
+- 验证结果：
+  - **AC-1/AC-2 构建产物**：`app-arm64-v8a-release.apk`（31MB）存在，aapt 校验含全部 5 个必需原生库（libduanju_core.so / libflutter.so / libapp.so / libmpv.so / libffmpegkit.so）；`libduanju_core.so` 15MB，ELF aarch64。模拟器 ABI 确认为 arm64-v8a，分辨率 1080x2400。
+  - **AC-3 安装成功**：`adb install -r -t` 返回 Success，`pm list packages` 含 `com.duanju.duanju_app`。
+  - **AC-4 启动不崩溃**：force-stop 后重新启动，PID 14483 存活，logcat 0 个 FATAL EXCEPTION、0 个「站源版本不一致」、0 个 `libduanju_core.so` 加载失败；nativeloader 成功加载 libflutter.so / libffmpegkit.so / libmpv.so。
+  - **AC-5 目录加载成功**：发现页红果站源剧集网格正常展示（持械入宋：第一季、归墟第一季、和离后我带女儿横扫魔域、十八岁太奶奶驾到、生日宴上前妻送白月光我收回一切、荒灾年我有一辆未来房车），顶部「继续观看」显示「持械入宋：第一季 看到第 9 集」。
+  - **AC-6 播放成功**：点击「继续第 10 集」进入详情页，再点「继续播放·第 10 集」进入播放页。间隔 8 秒的两张截图对比确认：
+    - 进度条从约 10% 推进到约 30%
+    - 弹幕内容完全刷新（「人家是军医」「心理建设很重要[偷笑]」→「剧组有个天津人[捂脸]」「天津话到位」「建模脸就是舒服」）
+    - logcat：`c2.goldfish.hevc.decoder` 硬解 28 帧、`VideoOutputManager.setSurfaceSize` 配置视频 surface、`TinyalsaSink` 音频 PCM 流活跃，0 个播放器 fatal 错误
+- 操作发现（本轮新增经验）：
+  - 发现页「继续第 10 集」按钮实际位置为 (x≈620, y≈827)，详情页「继续播放」按钮为 (x≈623, y≈2226)。此前多轮坐标估计偏差较大，本轮通过 Python 分析截图蓝色像素分布精确定位按钮中心，显著提升点击成功率。
+  - `adb shell input tap` 对 Flutter 手势检测有效，但需精确坐标；建议后续用 PIL 扫描蓝色像素定位按钮。
+- 已知现象（非阻塞，与 Round 2–10 一致）：播放画面为黑屏，系模拟器 goldfish 解码器 EGL 渲染兼容性问题；播放实际正常进行，由进度条推进、弹幕刷新、HEVC 解码活跃证实。
+- 证据归档：`build/verify/r11_01_launch.png`、`r11_02_explore.png`、`r11_03_playback.png`、`r11_04_playback_8s.png`、`r11_logcat.txt`（3255 行，0 fatal/version/lib 错误）。
+- 未修改任何业务源码或构建脚本。
+- 结论：红果鉴 App 在本机模拟器 emulator-5554 上可正常启动、加载红果目录并成功播放视频（第 10 集播放中，进度持续推进）。

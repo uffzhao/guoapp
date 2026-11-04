@@ -54,6 +54,22 @@ Dart `PlaybackLoader.load` → Go 核心返回本地代理地址（`http://127.0
 - logcat 中 `c2.*.decoder` 硬件解码活跃
 - 注意：模拟器 goldfish 解码器可能有 `EGL_BAD_ATTRIBUTE` 渲染告警，画面可能黑屏但播放实际在进行。
 
+## UI 交互（adb input tap 坐标定位）
+
+Flutter 应用无法通过 uiautomator 获取控件坐标。`adb shell input tap` 可正常工作，但需精确像素坐标。推荐用 Python PIL 分析截图定位按钮（蓝色像素聚类）：
+
+```python
+from PIL import Image
+img = Image.open('screenshot.png')
+pixels = img.load()
+# 扫描蓝色像素（Material 蓝：b > r+30 且 b > g+10 且 b > 100）
+# 按 y 分组找连续蓝色行即为按钮，取 x/y 中心作为点击坐标
+```
+
+已知坐标（1080x2400 分辨率）：
+- 发现页「继续第 N 集」按钮：约 (620, 827)
+- 详情页「继续播放·第 N 集」按钮：约 (623, 2226)
+
 ## 测试
 
 ```sh
