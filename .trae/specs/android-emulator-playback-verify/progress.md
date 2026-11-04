@@ -347,3 +347,20 @@
 - 证据归档：`build/verify/r19_01_launch.png`、`r19_02_explore.png`、`r19_03_detail.png`、`r19_04_playback.png`、`r19_05_playback_8s.png`、`r19_06_playback_16s.png`、`r19_07_playback_22s.png`、`r19_logcat.txt`、`r19_logcat_play.txt`。
 - 未修改任何业务源码或构建脚本。
 - 结论：红果鉴 App 在本机模拟器 emulator-5554 上可正常启动、加载红果目录并成功播放视频（弹幕持续滚动，音频流活跃，进度持续推进）。
+
+## Round 20
+
+- 应要求对本机模拟器重新执行端到端验证（复用既有 `app-arm64-v8a-release.apk` 31MB），全部 AC 通过。
+- 验证结果：
+  - **AC-1/AC-2 构建产物**：`app-arm64-v8a-release.apk`（31MB）存在，aapt 校验含全部 5 个必需原生库（libduanju_core.so / libflutter.so / libapp.so / libmpv.so / libffmpegkit.so）；`libduanju_core.so` 15MB。模拟器 ABI arm64-v8a，分辨率 1080x2400。
+  - **AC-3 安装成功**：`adb install -r -t` 返回 Success，`pm list packages` 含 `com.duanju.duanju_app`。
+  - **AC-4 启动不崩溃**：force-stop 后重新启动，PID 20936 存活，logcat 0 个 FATAL EXCEPTION、0 个「站源版本不一致」、0 个 `libduanju_core.so` 加载失败；nativeloader 成功加载 libflutter.so / libffmpegkit.so / libmpv.so / libdartjni.so / libmediakitandroidhelper.so。
+  - **AC-5 目录加载成功**：发现页红果站源剧集网格正常展示；蓝色像素扫描定位「继续第 N 集」按钮中心 (540, 827)；目录加载日志 0 个超时/解析错误。
+  - **AC-6 播放成功**：详情页底部「继续播放」按钮定位 (540, 2227)，点击进入播放页。三帧间隔 8 秒的截图（0s/8s/16s）对比确认：
+    - 弹幕中位 x 持续变化：336 → 30 → 436，证明弹幕持续滚动、播放在推进
+    - 帧间像素差异 0.74%（8s）与 0.82%（8s），证实画面内容随时间变化
+    - logcat：`c2.goldfish.hevc.decoder` 硬解 14 条、`VideoOutputManager` 配置视频 surface、音频 `pcmWrite` 506 次，0 个播放器 fatal 错误
+- 已知现象（非阻塞，与 Round 2–19 一致）：播放画面为黑屏，系模拟器 goldfish 解码器 EGL 渲染兼容性问题；播放实际正常进行，由弹幕滚动、像素差异、HEVC 解码活跃、音频 PCM 流持续写入证实。
+- 证据归档：`build/verify/r20_01_launch.png`、`r20_02_explore.png`、`r20_03_detail.png`、`r20_04_playback.png`、`r20_05_playback_8s.png`、`r20_06_playback_16s.png`、`r20_logcat_launch.txt`、`r20_logcat_play.txt`。
+- 未修改任何业务源码或构建脚本。
+- 结论：红果鉴 App 在本机模拟器 emulator-5554 上可正常启动、加载红果目录并成功播放视频（弹幕持续滚动，音频流活跃，HEVC 解码活跃，进度持续推进）。
