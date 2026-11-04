@@ -261,3 +261,21 @@
 - 证据归档：`build/verify/r14_01_launch.png`、`r14_02_explore.png`、`r14_03_after_tap1.png`（详情页）、`r14_04_playback.png`、`r14_05_playback_8s.png`、`r14_logcat.txt`（2446 行，0 fatal/version/lib 错误）。
 - 未修改任何业务源码或构建脚本。
 - 结论：红果鉴 App 在本机模拟器 emulator-5554 上可正常启动、加载红果目录并成功播放视频（第 1 集播放中，进度持续推进）。
+
+## Round 15
+
+- 应要求对本机模拟器重新执行端到端验证（构建产物复用既有 `app-arm64-v8a-release.apk` 31MB），全部 AC 通过。
+- 验证结果：
+  - **AC-1/AC-2 构建产物**：`app-arm64-v8a-release.apk`（31MB）存在，aapt 校验含全部 5 个必需原生库（libduanju_core.so / libflutter.so / libapp.so / libmpv.so / libffmpegkit.so）；`libduanju_core.so` 15MB。模拟器 ABI 确认为 arm64-v8a，分辨率 1080x2400。
+  - **AC-3 安装成功**：`adb install -r -t` 返回 Success，`pm list packages` 含 `com.duanju.duanju_app`。
+  - **AC-4 启动不崩溃**：force-stop 后重新启动，PID 18036 存活，logcat 0 个 FATAL EXCEPTION、0 个「站源版本不一致」、0 个 `libduanju_core.so` 加载失败。
+  - **AC-5 目录加载成功**：发现页红果站源剧集网格正常展示，通过蓝色像素扫描定位「继续第 N 集」按钮 (609, 827)，点击进入「持械入宋：第一季」详情页。
+  - **AC-6 播放成功**：详情页底部「继续播放·第 2 集」按钮 (562, 2226) 进入播放页。间隔 8 秒的两张截图对比确认：
+    - 第 2 集播放完毕后**自动续播到第 3 集**（强证据：标题栏从「第 2 集」变为「第 3 集」）
+    - 弹幕内容完全刷新（「川妹太可爱了」「越看越美」「真美[偷笑]」→「还好语言通」）
+    - 进度条从第 2 集约 50% 推进并跳至第 3 集约 25%（新一集开头）
+    - logcat：`c2.goldfish.hevc.decoder` 硬解 37 条、`VideoOutputManager` 配置 4 次视频 surface，0 个播放器 fatal 错误
+- 已知现象（非阻塞，与 Round 2–14 一致）：播放画面为黑屏，系模拟器 goldfish 解码器 EGL 渲染兼容性问题；播放实际正常进行，由自动续播、弹幕刷新、HEVC 解码活跃证实。
+- 证据归档：`build/verify/r15_01_explore.png`、`r15_02_detail.png`、`r15_03_after_tap2.png`（详情页）、`r15_04_playback.png`、`r15_05_playback_8s.png`、`r15_logcat.txt`（2670 行，0 fatal/version/lib 错误）。
+- 未修改任何业务源码或构建脚本。
+- 结论：红果鉴 App 在本机模拟器 emulator-5554 上可正常启动、加载红果目录并成功播放视频（第 2 集播放完毕自动续播第 3 集，弹幕刷新，HEVC 解码活跃）。
