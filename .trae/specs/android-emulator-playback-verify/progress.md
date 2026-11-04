@@ -173,3 +173,20 @@
 - 证据归档：`build/verify/r9_01_launch.png`、`r9_02_after_tap.png`（详情页）、`r9_03_playback.png`、`r9_04_playback_8s.png`、`r9_logcat.txt`（1867 行，0 fatal/version/lib 错误）。
 - 未修改任何业务源码或构建脚本。
 - 结论：红果鉴 App 在本机模拟器 emulator-5554 上可正常启动、加载红果目录并成功播放视频（第 6 集播放完毕自动续播第 7 集）。
+
+## Round 10
+
+- 应要求对本机模拟器重新执行端到端验证（构建产物复用 Round 2 的 `app-arm64-v8a-release.apk` 31MB），全部 AC 通过。
+- 验证结果：
+  - **AC-1/AC-2 构建产物**：`app-arm64-v8a-release.apk`（31MB）存在，aapt 校验含全部 5 个必需原生库（libduanju_core.so / libflutter.so / libapp.so / libmpv.so / libffmpegkit.so）；`libduanju_core.so` 15MB。模拟器 ABI 确认为 arm64-v8a，分辨率 1080x2400。
+  - **AC-3 安装成功**：`adb install -r -t` 返回 Success，`pm list packages` 含 `com.duanju.duanju_app`。
+  - **AC-4 启动不崩溃**：force-stop 后重新启动，PID 13888 存活，logcat 0 个 FATAL EXCEPTION、0 个「站源版本不一致」、0 个 `libduanju_core.so` 加载失败。
+  - **AC-5 目录加载成功**：发现页红果站源剧集网格正常展示（持械入宋：第一季、归墟第一季、和离后我带女儿横扫魔域、十八岁太奶奶驾到、生日宴上前妻送白月光我收回一切、荒灾年我有一辆未来房车），顶部「继续观看」显示「持械入宋：第一季 看到第 7 集」。
+  - **AC-6 播放成功**：点击「继续第 8 集」进入详情页，再点「继续播放·第 8 集」进入播放页。间隔 8 秒的两张截图对比确认：
+    - 进度条从约 8% 推进到约 50%
+    - 弹幕内容完全刷新（「二刷来」「降维打击[捂脸]」→「古人太苦了啊」「范伟来了[笑哭][笑哭][笑哭]」「最帅里正」「还能穿越」）
+    - logcat：`c2.goldfish.hevc.decoder` 硬解 1080x1920 HEVC 帧（32 条）、`VideoOutputManager.setSurfaceSize 1080 1920`，0 个播放器 fatal 错误
+- 已知现象（非阻塞，与 Round 2–9 一致）：播放画面为黑屏，系模拟器 goldfish 解码器 EGL 渲染兼容性问题；播放实际正常进行，由进度条推进、弹幕刷新、HEVC 解码活跃证实。
+- 证据归档：`build/verify/r10_01_explore.png`、`r10_04_detail.png`、`r10_06_playing.png`、`r10_07_playing_8s.png`、`r10_logcat.txt`。
+- 未修改任何业务源码或构建脚本。
+- 结论：红果鉴 App 在本机模拟器 emulator-5554 上可正常启动、加载红果目录并成功播放视频（第 8 集播放中，进度持续推进）。
