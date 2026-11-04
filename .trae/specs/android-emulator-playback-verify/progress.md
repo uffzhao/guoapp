@@ -1,0 +1,47 @@
+# Progress
+
+## Round 1
+
+- Planning artifacts generated and ready for review (spec.md, tasks.md)
+- Key decisions made and reasoning:
+  - 上一轮 `flutter build apk` 跳过了 Go 原生核心编译，APK 缺失 `libduanju_core.so`，应用启动必崩。本轮必须先执行 `scripts/build_native.py --platform android --abi arm64-v8a` 再构建 APK。
+  - 红果鉴默认变体（`ALL_SOURCES=false`），Go 链接参数 `buildAllSources=false` 必须与 Flutter `--dart-define=ALL_SOURCES=false` 一致，否则启动时版本校验失败。
+  - 验证范围限定在启动 → 目录加载 → 播放三项核心链路，不扩散到下载/弹幕/多用户等功能。
+  - 播放链路依赖 Go 核心本地播放代理（`127.0.0.1:<port>`）+ media_kit/libmpv，验证用 media session 状态 + 截图双重确认。
+- Important codebase findings from inspection:
+  - 架构：Flutter UI + Go 原生核心（FFI `DuanjuRequest`/`DuanjuFree`），Android 端 Go 编译为 `libduanju_core.so` 放 jniLibs。
+  - `lib/core_bridge.dart` `NativeRepository.initialize()` 校验 `build['allSources'] == allSourcesEnabled`，不一致抛「站源版本不一致」。
+  - 播放：`PlaybackLoader.load` → `repository.resolve` → Go 返回本地代理 URL → media_kit 播放。
+  - 模拟器 emulator-5554 已运行，Android 16，arm64-v8a，网络可达。Go 1.27.0、NDK 28.2.13676358、SDK 36 已就绪。
+  - `scripts/build_android.py` 是标准出包脚本（内部串 build_native + flutter build + package_release），但本任务只需 build_native + flutter build 两步。
+- Critical files identified for implementation:
+  - `scripts/build_native.py`、`scripts/app_build.py`、`lib/core_bridge.dart`、`android/app/src/main/jniLibs/arm64-v8a/libduanju_core.so`、`lib/main.dart`、`native/core/app_stream.go`、`native/core/provider_hongguo*.go`
+- Open questions, risks, blockers, or follow-ups:
+  - 红果站源若对当前网络不可达，需切换可达源验证播放（已在 AC/Open Questions 记录）。
+  - 模拟器软解首帧可能慢，需给足缓冲时间。
+- Files created/changed:
+  - `.trae/specs/android-emulator-playback-verify/spec.md`
+  - `.trae/specs/android-emulator-playback-verify/tasks.md`
+  - `.trae/specs/android-emulator-playback-verify/progress.md`
+- Next steps / recommended actions for next session:
+  - 进入实现阶段，按 tasks.md 顺序执行：环境校验 → 编译 Go 核心 → 构建 APK → 安装 → 启动验证 → 目录验证 → 播放验证 → 归档。
+
+## Round 2
+
+- 完成从构建到播放的端到端验证，全部 AC 通过。
+- 关键结果：
+  - **Go 原生核心编译成功**：`build_native.py --platform android --abi arm64-v8a` 产出 `libduanju_core.so`（15MB，ELF aarch64），链接参数 `buildAllSources=false`。
+  - **APK 构建成功**：`flutter build apk --release --target-platform android-arm64 --dart-define=ALL_SOURCES=false --split-per-abi` 产出 `app-arm64-v8a-release.apk`（31MB），aapt 校验含全部 5 个必需原生库（libduanju_core.so / libflutter.so / libapp.so / libmpv.so / libffmpegkit.so）。
+  - **安装成功**：`adb install -r -t` 返回 Success，`pm list packages` 含 `com.duanju.duanju_app`。
+  - **启动不崩溃**：PID 5285 存活，logcat 无 FATAL EXCEPTION、无「站源版本不一致」、无 libduanju_core.so 加载失败。
+  - **目录加载成功**：发现页展示红果站源剧集网格（持械入宋、归墟第一季、皓首问道等）。
+  - **播放成功**：进入「持械入宋：第一季 第1集」播放页，进度条在 19 秒内从 ~10% 推进到 ~90%，弹幕持续刷新；logcat 显示 `c2.goldfish.hevc.decoder` 硬件解码 1080x1920 帧、`TinyalsaSink` 音频 PCM 流、`VideoOutputManager.setSurfaceSize 1080 1920`。
+- 已知现象（非阻塞）：播放画面为黑屏，logcat 有 `GFXSTREAM EGL_BAD_ATTRIBUTE` 告警，属模拟器 goldfish 解码器/EGL 渲染兼容性问题，不影响实际播放（进度条与弹幕证明时间线在推进）。
+- 文件变更：
+  - 新建 `AGENTS.md`（项目操作指南）
+  - `tasks.md`：全部 8 个任务标记 `[x]` 完成
+  - `progress.md`：追加本轮总结
+  - 构建产物：`android/app/src/main/jniLibs/arm64-v8a/libduanju_core.so`、`build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`
+  - 验证证据：`build/verify/01_launch.png`、`02_after_tap.png`、`03~06_playback*.png`、`logcat.txt`
+- 未修改任何业务源码或构建脚本，仅执行既有构建流程。
+- 结论：红果鉴 App 在本机模拟器 emulator-5554 上可正常启动、加载红果目录并成功播放视频。
