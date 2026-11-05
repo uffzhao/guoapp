@@ -395,3 +395,40 @@
   - `Error decoding audio` 1222 条严格集中在单个切集秒级窗口 00:34:02–06（293/s×4 秒 + 50，ep91 seek 交互后首次自动连播切集），窗口后约 15 分钟、含 4 次受控 seek 与 ep92→ep100 全部代理会话零新增，0 视频错误、截图无花屏——符合 AGENTS.md reconfig 良性噪声判据。
   - TR-19.3 像素：ep91 起播 p0–p4 **5/5 出画**（mean 65.17–93.18、std 46.43–50.36、diff 47.82–54.68、chg 73.27–82.30%，thumbX 84→273→309→346→382 连续推进）；受控 seek 4/4——ep91 前拖 70% k1（thumbX 444，mean 91.68/diff 64.34/chg 88.43%）、回拖 30% k2（thumbX 228，80.87/42.81/72.16%）、ep95 前拖 ~80% k3（thumbX 464，69.75/54.20/79.48%，特写「靠你一把枪也未必顶得住」）、回拖 ~10% k4（thumbX 112，34.19/46.81/69.84%）；ep100 重播 w1 出画（65.35/58.49/41.97/66.40%），w2 终幕卡「第一季完·第二季即将上线·敬请关注」完整（黑底白字 mean 15.46/std 49.38/diff 66.02/chg 93.71%，实时弹幕在飞）。集内 seek 命中 req1 整文件解密后的播放器缓冲（与 Round 8/9 同机制），用户 seek 随机访问由 Go 单测（parseCENCRange/decryptRange 100% 覆盖）、本轮 `0b4a` mid-mdat Range 及 Round 5/7/10 e2e 持续担保。人眼复核 p0/k3/now4/w1/w2 人物/字幕/弹幕清晰无花屏、音画同步。
   - 结论：HEAD a86180b 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；无遗留代码问题，spec 全部任务（1–19）闭环。
+
+---
+
+## [x] Task 20: Round 12 本地模拟器回归验证（全新会话复验 HEAD d9d0d61）
+- **Priority**: high
+- **Depends On**: Task 19
+- **Description**:
+  - 全新会话对 HEAD d9d0d61（相对 a86180b 仅 progress/tasks 文档改动、零生产代码变更预期）做完整回归
+  - 复跑全部质量门禁：`gofmt -l`、`go vet`、`go test -race -count=1 ./...`、`flutter analyze`、`flutter test`（137）、Kotlin `cleanTestDebugUnitTest testDebugUnitTest`
+  - 重新编译 Go 核心 + release APK，安装到 emulator-5554（冷启动）
+  - 播放红果剧集：CENCDecrypt ready/decrypt/session_end 日志，统计 fallback / cenc_decrypt_failed / Error decoding / decryption_key / EGL_BAD
+  - pixel_metrics 多帧出画 + seek 后继续出画，截图人眼复核
+- **Acceptance Criteria Addressed**: AC-4, AC-8
+- **Test Requirements**:
+  - `programmatic` TR-20.1: 全部门禁全绿
+  - `programmatic` TR-20.2: CENCDecrypt 代理会话存在且闭合，fallback 仅网络类（无 parse/strip/variant 拒绝），0 cenc_decrypt_failed / 0 视频解码错误 / 0 decryption_key / 0 EGL_BAD
+  - `programmatic` TR-20.3: 多帧 mean/std/diff 达阈值，seek 后继续出画
+- **Notes**: 已完成（2026-11-06，HEAD d9d0d61 零代码改动，`git diff a86180b..HEAD` 仅 progress/tasks 文档；重编 libduanju_core.so 15,704,208B 00:57 + release APK 32,305,013B，5 个必需 .so 齐全，install Success，冷启动 pid 11284，证据 gitignored 的 `build/verify/cenc/r17/`，最终 dump `logcat_final.log` 9,069 行）。
+  - TR-20.1 门禁全绿：`gofmt -l`/`go vet ./...` 干净；`go test -race -count=1 ./...` ok 40.5s 无 race（core）；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `cleanTestDebugUnitTest testDebugUnitTest` BUILD SUCCESSFUL，8 tests/0 failures（XML 00:56 新鲜）。
+  - TR-20.2 设备会话 00:58–01:09（约 11 分钟，详情页选集格 ep91 手动起播，4 次受控 seek，自动连播 ep91→ep99）：CENCDecrypt 合计 **16 ready / 21 decrypt / 14 session_end**。**9 个已闭合在服会话全部 samples/bytes 平衡**，另有 ep99 在服会话（4973c9，force-stop 时 player 存活未 END，预期）；6 个 `requests=0` 为下一集 preload 丢弃。Range 证据：**用户 seek 触发 a56251 req1 mid-mdat `2171166-2259704/233 samples`**；c14390 req2 `4020897-4100886/212 samples`（与 Round 10/11 seek 跨切集范围同型）；d7e267 req2/req3 `3488102-3658208/273 samples` ×2；a8d938 req1 自然 tail `2926925-3064848/229 samples`；其余整文件/近整文件重叠请求。ep99 文件 total=6,492,535（历史截断易发文件）prepare 一次 ready。
+  - **本轮网络全程干净**：0 CENC fallback（全日志 6 处 "fallback" 字样均为系统 WindowManager `display-area-from-default-fallback` 启动噪声，pid 668）、0 `cenc_decrypt_failed`、0 `head_read:deadline`/`upstream_deadline`/`head_status`/`head_short_body`；0 parse/strip/variant 拒绝（`moov_or_mdat` 0）；0 `Error decoding video`、0 `decryption_key`、0 `EGL_BAD`/`Could not create EGL`/`Failed initializing any suitable GPU`、0 FATAL/SIGABRT/panic/`vo=gpu-next`；`c2.goldfish.hevc.decoder` 311 行活跃。BAD_INDEX 140 / discarded 112 为已知 reconfig 良性噪声。
+  - 新观察（仅日志计数瑕疵，非播放缺陷，登记 Issue 1）：cb064b 会话 `session_end requests=2` 日志时间戳（00:59:50.698）比 req3 decrypt（00:59:50.715）早 17ms——teardown 汇总与在途请求的日志顺序竞争；解密数据本身平衡（3×9440 samples/5,770,510B，累计 28,320/17,311,530B），不影响播放。
+  - `Error decoding audio` 1861 条严格集中在两个切集秒级窗口 01:01:22–25 与 01:02:58–01:03:00（均 ~293/s，快速连播/seek 切集 teardown 风暴）；01:03 后约 6 分钟、含 4 次受控 seek 与 6+ 干净代理会话零新增，0 视频错误、截图无花屏——符合 AGENTS.md reconfig 良性噪声判据。
+  - TR-20.3 像素：ep91 起播 p0/p1/p3/p4 **4/4 出画**（mean 48.3–104.9、diff 46.3–60.5、chg 76.9–86.0%、thumbX 106→527→71→103；p2 为 ep93 加载转圈过渡黑帧）；受控 seek——k2（恢复播放，66.6/48.4/thumb547）、k3 回拖（29.4/33.8/thumb158）、k4 前拖（68.9/47.7/thumb455）、u0/u1 自动连播新集（80.8/63.4）、v1 ep99 seek ~65%（60.7/48.5/thumb378）、w0 seek 后保持帧（与 v1 同帧、暂停覆盖层）全部出画。人眼复核 p0/k4/u1/w0 人物/字幕/弹幕清晰无花屏、音画同步。
+  - 结论：HEAD d9d0d61 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；spec 全部任务（1–20）闭环，仅余 Issue 1 低优先级日志计数瑕疵。
+
+---
+
+## [ ] Issue 1: session_end 汇总行可能早于最后一个在途 decrypt 记录（日志顺序竞争）
+- **Discovered During**: Task 20
+- **Blocks Current Task**: No
+- **Description**:
+  - 会话 teardown 时 `session_end requests=N samples=.. bytes=..` 汇总偶尔在最后一个 in-flight `decrypt` 请求日志之前打印（实测早 17ms），导致汇总行 requests/samples/bytes 比实际解密计数少最后一笔。
+  - 期望：汇总要么在所有在途请求落账后打印，要么文档明确该计数为 teardown 时刻快照。
+- **Evidence / Signals**:
+  - `build/verify/cenc/r17/logcat_final.log`：session cb064b8009f6 `session_end requests=2 samples=18880 bytes=11541020` @00:59:50.698，随后 `decrypt req=3 ... cum_samples=28320 cum_bytes=17311530` @00:59:50.715；解密数据本身 3×9440/5,770,510 完全平衡。
+- **Notes**: 仅排障日志可读性问题，不影响解密正确性与播放；可在后续轮次给 session_end 汇总加 WaitGroup/计数闭合或改为快照语义并补单测。
