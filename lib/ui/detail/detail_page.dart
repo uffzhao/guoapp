@@ -274,6 +274,7 @@ class _DetailPageState extends State<DetailPage> {
     index: index,
     position: position,
     autoplay: autoplay,
+    emulator: AppScope.of(context).emulator,
     preopen: widget.store.playbackPreferences.preopens(
       television: AppScope.of(context).television,
     ),

@@ -40,6 +40,7 @@ class PlaybackSession extends ChangeNotifier {
     required this.detail,
     required this._player,
     this._standby,
+    this.emulator = false,
     required int index,
     double position = 0,
     bool autoplay = true,
@@ -119,6 +120,9 @@ class PlaybackSession extends ChangeNotifier {
   final AppRepository repository;
   final LocalStore store;
   final DramaDetail detail;
+
+  /// 是否运行于 Android 模拟器；Task 5 的模拟器专用解码/vo 回退以此门控。
+  final bool emulator;
   Player _player;
   Player? _standby;
   late final DanmakuController danmaku;

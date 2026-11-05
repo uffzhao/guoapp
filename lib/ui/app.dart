@@ -25,6 +25,7 @@ class DuanjuApp extends StatefulWidget {
     this.bootstrapError,
     this.onRetry,
     this.television = false,
+    this.emulator = false,
     this.version = '',
   });
   final AppRepository repository;
@@ -32,6 +33,7 @@ class DuanjuApp extends StatefulWidget {
   final String? bootstrapError;
   final VoidCallback? onRetry;
   final bool television;
+  final bool emulator;
   final String version;
 
   @override
@@ -225,6 +227,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
             child: AppScope(
               repository: widget.repository,
               formFactor: formFactor,
+              emulator: widget.emulator,
               systemColorAvailable: _systemColor != null,
               version: widget.version,
               child: Builder(

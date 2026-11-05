@@ -22,6 +22,7 @@ class PlaybackHandle {
     double position = 0,
     bool autoplay = true,
     bool preopen = true,
+    bool emulator = false,
   }) {
     final main = _player();
     final standby = preopen ? _player() : null;
@@ -33,6 +34,7 @@ class PlaybackHandle {
       detail: detail,
       player: main,
       standby: standby,
+      emulator: emulator,
       index: index,
       position: position,
       autoplay: autoplay,

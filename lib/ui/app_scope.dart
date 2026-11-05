@@ -19,12 +19,14 @@ class AppScope extends InheritedWidget {
     super.key,
     required this.repository,
     this.formFactor,
+    this.emulator = false,
     this.systemColorAvailable = false,
     this.version = '',
     required super.child,
   });
   final AppRepository repository;
   final FormFactor? formFactor;
+  final bool emulator;
   final bool systemColorAvailable;
   final String version;
 
@@ -46,6 +48,7 @@ class AppScope extends InheritedWidget {
   bool updateShouldNotify(AppScope oldWidget) =>
       repository != oldWidget.repository ||
       formFactor != oldWidget.formFactor ||
+      emulator != oldWidget.emulator ||
       systemColorAvailable != oldWidget.systemColorAvailable ||
       version != oldWidget.version;
 }

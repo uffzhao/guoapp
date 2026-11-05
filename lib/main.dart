@@ -50,9 +50,12 @@ Future<void> main() async {
   final rendering = Platform.isAndroid
       ? ', 渲染: ${await AppDevice.compatibleRendering() ? 'skia' : 'impeller'}'
       : '';
+  final deviceKind = Platform.isAndroid
+      ? ', 设备: ${device.emulator ? '模拟器' : '真机'}'
+      : '';
   DiaryService.add(
     '[App] 应用启动，版本: ${device.version}, '
-    '平台: ${Platform.operatingSystem}$rendering',
+    '平台: ${Platform.operatingSystem}$rendering$deviceKind',
   );
   runApp(AppBootstrap(device: device));
 }
@@ -105,6 +108,7 @@ class _AppBootstrapState extends State<AppBootstrap>
     final detected = await AppDevice.detect(fallback: device);
     if (!mounted ||
         (device.television == detected.television &&
+            device.emulator == detected.emulator &&
             device.version == detected.version)) {
       return;
     }
@@ -139,6 +143,7 @@ class _AppBootstrapState extends State<AppBootstrap>
     bootstrapError: error?.toString(),
     onRetry: _initialize,
     television: device.television,
+    emulator: device.emulator,
     version: device.version,
   );
 }
