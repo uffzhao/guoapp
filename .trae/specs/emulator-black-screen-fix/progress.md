@@ -38,3 +38,15 @@
 - 收尾：临时插桩已还原（playback_handle.dart 与 HEAD 逐字一致，grep 无 mpvdiag/TEMP-INSTRUMENT 残留）；重新构建非插桩 release arm64 APK（32.3MB，libduanju_core.so 15.6MB 复用未重编 Go）并重装模拟器；冷启动冒烟 PID 存活、0 FATAL、0 站源错误、0 mpvdiag 日志，发现页网格正常（截图 `build/verify/bsf/post_revert_launch.png`）。
 - 文档：tasks.md Task 2 标记 [x] 并新增 Issue 1（EGL context 失败共因 + 复现步骤 + 后续方向 + sf latency 失效备注）；AGENTS.md 黑屏小节更新为矩阵实证根因、已排除杠杆、矩阵复跑方式与测量注意。
 - 下一会话建议：先处理 Task 3（按其描述记录「环境方案不足」证据后关闭，不产出推荐启动参数）；随后对 Issue 1 方向做小成本 spike——优先验证 `duanju_rendering` 兼容渲染开关（切 Skia，`--enable-impeller=false`）是否改变 Video 输出 Surface/纹理形态使 mpv 建成上下文，其次研究 mpv gpu-context/GLES 版本属性或 vo=gpu-next；Task 4 模拟器检测作为任何应用内回退的前置可先行。
+
+## Round 4（Implementation，2026-11-05）— Task 3 否定关闭；Task 9 spike：Skia 兼容渲染排除
+
+- 设备口径按用户重申执行：模拟器只用本机 AVD（emulator-5554，本轮 `-gpu auto` 冷启动，Metal 转换器 GLES3.0）；真机 USB 在线（TVG0222711002476/BAL-AL00），本轮不参与。
+- Task 3 关闭（否定分支）：矩阵证明无任何 `-gpu` 模式可在默认硬解下出画，TR-3.1 不适用，AGENTS.md 已写明「换 GPU 模式无效」，TR-3.2 以否定形式满足；零代码环境杠杆中仅剩的应用内既有开关转入 Task 9 验证。
+- Task 9（Issue 1 候选①）执行：复用 Round 3 还原后的非插桩 release，不改源码、默认 hwdec，仅经设置页翻转既有「兼容渲染模式」（`duanju_rendering` → `getFlutterShellArgs()` 注入 `--enable-impeller=false`）。TR-9.1 客观证据：重启后引擎日志 `[shell.cc(528)] Impeller opt-out deprecated`（`--no-enable-impeller`）+ `[Diary] 渲染: skia` + `D skia` 标签；恢复后回到 `Using the Impeller rendering backend (OpenGLES)`。
+- 三单元对照（证据 `build/verify/bsf/spike_skia/`，各含 6 帧/logcat/metrics/counters）：① Impeller + auto-safe（基线）全黑（0/0/0），goldfish×14、discarded×4、unloading×1、EGL_BAD_ATTRIBUTE×2；② Skia + auto-safe 全黑，计数同构（EGL×3）；③ Skia + hwdec=no 全黑，goldfish 0 行、discarded/unloading 清零，但渲染线程仍刷 EGL_BAD_ATTRIBUTE×3。三单元进度条均持续推进、弹幕滚动、0 FATAL。
+- 结论：换 Flutter 渲染器（Impeller/Skia）对黑屏零影响；EGL 失败发生在解码之前且与解码器无关。与 Task 2 合并，共因稳定收敛为 libmpv `vo/gpu/opengl` 在 wid Surface 上自建 GLES2 EGL context 失败，已排除 GPU 模式×3、hwdec×3、渲染器×2 共 8+ 个杠杆组合。
+- Task 5 前提修正并写入 tasks.md：单靠 hwdec 回退不能出画，任务延后至 Issue 1 候选②有结论后重新定义；Task 4（模拟器检测）不受阻塞可先行。
+- 操作经验（已入 AGENTS.md）：发现页「继续第 N 集」胶囊 (620,828) 只进详情页，直接起播用详情页底部条 (623,2226)；设置/解码弹窗/兼容渲染开关坐标已记录；普通 shell 命令里 `nohup emulator &` 会随会话回收进程，须以后台常驻任务启动模拟器。
+- 环境复原：解码方式恢复默认、兼容渲染关闭并重启确认 Impeller；应用数据为默认状态；未改任何业务源码（仅文档变更）。
+- 下一步（Round 5）：Task 4（Android 模拟器检测，Kotlin `Build.*` 启发式 + Dart `AppDevice.emulator`，带单测）可独立先行；同时为 Issue 1 候选②准备临时插桩构建（MPVLogLevel.v + setProperty），实验 `vo=gpu-next`/`gpu-context`/GLES 版本强制是否能建成 EGL 上下文——这是出画路径目前唯一未验证的应用层杠杆。

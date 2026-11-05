@@ -78,6 +78,7 @@
 ---
 
 ## [ ] Task 5: 模拟器专用解码回退（严格门控）
+- **前提修正（Round 4）**: Task 2 矩阵 + Task 9 已证明单靠 hwdec 回退（含 `no` 纯软解、Impeller/Skia 两渲染器）**不能出画**——EGL 建上下文失败在解码之前。本任务的 hwdec 回退只有在 Issue 1 候选②（mpv gpu-context/vo 实验）找到出画路径后才可能作为组合手段；若候选②证明应用层无法绕过，本任务需重新定义或关闭。Task 4（模拟器检测）不受影响，可先行。
 - **Priority**: high
 - **Depends On**: Task 4, Task 2
 - **Description**:
@@ -144,7 +145,8 @@
 
 ---
 
-## [/] Task 9: Spike — 兼容渲染开关（Skia / --enable-impeller=false）能否让模拟器出画
+## [x] Task 9: Spike — 兼容渲染开关（Skia / --enable-impeller=false）能否让模拟器出画
+- **完成于**: Round 4（2026-11-05）。**结论：候选①排除（不出画）**。证据 `build/verify/bsf/spike_skia/`（README + 三单元 frame/logcat/metrics/counters + 引擎渲染器切换原文）。TR-9.1 达成：开启开关后引擎日志确认 `Impeller opt-out deprecated`/`--no-enable-impeller`/`[Diary] 渲染: skia`，关闭后回到 `Using the Impeller rendering backend (OpenGLES)`。TR-9.2/9.3 达成：Impeller+auto-safe（基线）、Skia+auto-safe、Skia+hwdec=no 三单元视频区 mean/std/diff 均为 0、人眼全黑；Skia 软解单元 goldfish 解码器 0 行、discarded/unloading 清零，但渲染线程仍刷 `GFXSTREAM EGL_BAD_ATTRIBUTE`（2-3 次），证明 EGL 失败与 Flutter 渲染器、解码器均无关。设备已恢复默认（Impeller + 默认解码）。下一方向为 Issue 1 候选②（mpv 属性级插桩实验）。
 - **Priority**: high
 - **Depends On**: Task 2
 - **Description**:
@@ -178,6 +180,6 @@
   2. 设置中任选一档解码方式，播放红果站源任一 HEVC 剧集。
   3. logcat 观察 `vo/gpu/opengl: Could not create EGL context for GLES 2.x +!`，截图视频区全黑。
 - **Notes**:
-  - 下一候选方向（下一会话决策）：① 验证既有兼容渲染开关 `duanju_rendering`（`--enable-impeller=false` 切 Skia）是否改变 Video 输出 Surface/纹理形态；② 研究 media_kit/libmpv android gpu-context 属性（gpu-context=auto、GLES 版本强制、vo=gpu-next）；③ 若应用层均不可绕过，按 gfxstream/镜像兼容问题记录并升级决策（超出本 spec 应用层范围）。
+  - 候选方向进展：① ~~验证既有兼容渲染开关 `duanju_rendering`（`--enable-impeller=false` 切 Skia）~~ → **Round 4/Task 9 已排除**：Skia（auto-safe）与 Skia+软解均黑屏，软解单元 discarded/unloading 清零但 `EGL_BAD_ATTRIBUTE` 仍在（证据 `build/verify/bsf/spike_skia/`）。② 下一方向：研究 media_kit/libmpv android gpu-context 属性（gpu-context=auto、GLES 版本强制、vo=gpu-next），需临时插桩（MPVLogLevel.v + setProperty）；③ 若应用层均不可绕过，按 gfxstream/镜像兼容问题记录并升级决策（超出本 spec 应用层范围）。
   - 测量备注：`dumpsys SurfaceFlinger --latency <BLAST>` 在 Android 16 gfxstream 镜像只返回 refresh period（16666666ns）无帧环，后续验证 fps 需换通道（如 mpv 内部 fps/掉帧日志或 Choreographer）。
 

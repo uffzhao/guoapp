@@ -60,8 +60,8 @@ Dart `PlaybackLoader.load` → Go 核心返回本地代理地址（`http://127.0
 
 - 现象：本机模拟器（`Medium_Phone_API_36.1`）播放时进度/弹幕/音频正常，视频区纯黑；真机（USB 连接手机，序列号以 `adb devices` 为准）正常。
 - 根因（Round 3 GPU×hwdec 12 组矩阵实证，结论表 `build/verify/bsf/matrix.md`）：libmpv `vo/gpu/opengl` 在 media_kit_video 提供的 Android Surface 上 **GLES 2.x EGL context 创建 100% 失败**（EGL Display 查询正常、无成功后的 `GL_VERSION`，日志 `Could not create EGL context for GLES 2.x +!` → `Failed initializing any suitable GPU context!`），与 `-gpu` 模式、hwdec 档位均无关；Flutter 自身 EGL/UI 正常。硬解路径的 `MediaCodec discarded an unknown buffer`/组件卸载只是次生现象——`hwdec=no` 纯软解时二者清零仍黑屏。
-- 已排除的杠杆：四种 `-gpu` 模式全黑且两两等价（auto≡host：Metal 转换器 GLES3.0；angle≡swiftshader：ANGLE/SwiftShader GLES3.1，申请 GLES2 同样失败）；三档 hwdec（auto-safe/mediacodec-copy/no）全黑。即「零代码换 GPU 模式」与「仅回退 hwdec」都不足以出画。
-- 候选方向（未定，见 spec tasks.md Issue 1）：① 既有兼容渲染开关 `duanju_rendering`（`--enable-impeller=false` 切 Skia）；② media_kit/libmpv gpu-context/GLES 版本属性或 `vo=gpu-next`。
+- 已排除的杠杆：四种 `-gpu` 模式全黑且两两等价（auto≡host：Metal 转换器 GLES3.0；angle≡swiftshader：ANGLE/SwiftShader GLES3.1，申请 GLES2 同样失败）；三档 hwdec（auto-safe/mediacodec-copy/no）全黑；**Skia 兼容渲染（`--enable-impeller=false`）同样全黑**——Round 4 实测 Skia+auto-safe 与 Skia+hwdec=no（goldfish 解码器 0 行、discarded/unloading 清零）仍刷 `EGL_BAD_ATTRIBUTE`，证据 `build/verify/bsf/spike_skia/`。即换 GPU 模式、回退解码器、换 Flutter 渲染器三条路都不足以出画。
+- 候选方向（未定，见 spec tasks.md Issue 1 / Task 9）：仅剩 media_kit/libmpv 属性级实验（gpu-context、GLES 版本强制、`vo=gpu-next`，需临时插桩）；若应用层不可绕过则属 gfxstream/镜像兼容问题，需升级决策。
 - 矩阵复跑：证据脚本在 `build/verify/bsf/`（该目录被 gitignore）：`matrix_boot.sh <auto|host|angle_indirect|swiftshader_indirect>` 冷启动，`matrix_run.sh <mode> <optimized|hardware|software> <ep_x> <ep_y>` 跑单组合，`matrix_all.sh` 跑全量 12 组；产物在 `matrix/<gpu>_<hwdec>/`。诊断构建曾临时把 [playback_handle.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/player/playback_handle.dart) 的 `MPVLogLevel.error` 提升到 `.v` 并转发 `player.stream.log`（tag=mpvdiag），用后必须还原。
 - 设备口径：模拟器只用本机 AVD，真机只用当前 USB 连接手机，不用云真机替代。
 - 测量注意：`dumpsys SurfaceFlinger --latency` 在 Android 16 gfxstream 镜像只回 refresh period 一行、无帧环，fps 需换通道；出画判定用 `pixel_metrics.py` 的视频区 mean/std/frame_diff（阈值 mean≥12、std≥12、diff≥4）+ 截图人眼复核。
@@ -79,8 +79,12 @@ pixels = img.load()
 ```
 
 已知坐标（1080x2400 分辨率）：
-- 发现页「继续第 N 集」按钮：约 (620, 827)
+- 发现页「继续第 N 集」胶囊：约 (620, 828)。注意它**只跳转剧集详情页，不直接起播**；起播需再点详情页底部「继续播放·第 N 集」深色长条 (623, 2226)。
 - 详情页「继续播放·第 N 集」按钮：约 (623, 2226)
+- 设置路径：我的 tab (900,2230) → 设置行 (480,1530) → 播放项 (500,555) → 解码方式行 (540,848)（弹窗选项 y：默认 1127 / 硬解兼容 1293 / 软解兼容 1456）；兼容渲染开关 (912,1065)，确认重启弹窗「立即重启」(770,1355)。
+- 播放器内首次点按往往只唤出控制层，返回箭头 (68,130) 需再点一次才退出。
+
+模拟器冷启动：勿用 `nohup ... &` 包在普通 shell 命令里——命令会话结束后模拟器进程会被一并回收；用后台常驻方式启动（`emulator -avd Medium_Phone_API_36.1 -gpu auto -no-snapshot-load -no-snapshot-save -no-boot-anim -port 5554`），再 `adb wait-for-device` + 轮询 `sys.boot_completed`。
 
 像素分析环境：若 `/usr/bin/python3` 被 Xcode license 门控拦截，使用 `build/verify/bsf/.venv`（uv 创建，已装 Pillow）；脚本 `build/verify/bsf/pixel_metrics.py` 输出视频区 mean/std/帧间差与进度条滑块位置：
 
