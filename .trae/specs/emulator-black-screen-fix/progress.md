@@ -80,3 +80,19 @@
 - 华为真机经验（已入 AGENTS.md）：① 纯净模式拦截一切安装，链路为 AOSP「继续安装」(852,2621) → AppGallery 未备案页「了解风险」(594,2628) → 勾选「已了解此应用存在风险」(650,2322) →「仍然安装」(594,2628) → 华为帐号密码（需用户输入）；同签名 -r 更新仍走该流程但无需卸载。② 该 ROM 抑制 release 应用的 Dart `debugPrint`（tag=flutter 只见原生插件行），但自定义 tag 的 `android.util.Log.i` 可用 `adb logcat -s DuanjuDevice:I` 读到。③ logd 环形缓冲极小、噪声大，全量 dump 时应用日志会很快被冲掉，证据须启动后立即按 tag 过滤落盘。④ 真机物理分辨率 1188x2790，模拟器坐标不可直接套用。
 - 文档：tasks.md Task 4 标记 [x] 并附 TR 证据索引；AGENTS.md 补充 Kotlin 单测命令、华为安装/日志/分辨率操作经验。
 - 下一步（Round 7）：Task 5——仅在 `Platform.isAndroid && device.emulator == true && 用户偏好==默认` 时，在 `VideoController` 构造期经 `VideoControllerConfiguration(vo: 'mediacodec_embed', hwdec: 'mediacodec')` 落地出画组合（严禁 wid=0 时提前 setProperty）；真机路径逐行等价；显式软解/硬解偏好必须尊重。随后 Task 7 双端回归、Task 8 收尾。
+
+## Round 7
+
+- **Task 5 完成**：落地模拟器门控的 `vo=mediacodec_embed` + `hwdec=mediacodec` 组合回退，真机路径逐行等价。
+- **改动文件**：
+  - `lib/playback_session.dart`：抽出纯函数 `resolveHwdec(decoder, isAndroid, isIOS, isMacOS, isWindows, isEmulator)`，仅在 `Android && emulator && optimized` 时回退为 `mediacodec`；`_configure()` 改用该函数，其余分支与原 switch 逐行等价。
+  - `lib/ui/player/playback_handle.dart`：`emulator=true` 时在 `VideoController(...)` 构造期注入 `VideoControllerConfiguration(vo: 'mediacodec_embed')`（main + standby 共用 configuration），真机 vo 保持默认 gpu。
+  - `test/playback_session_test.dart`：新增 `resolveHwdec` 测试组（6 个用例），覆盖模拟器/真机 × 三档偏好 + iOS/macOS/Windows/Linux 路径。
+- **验证**：
+  - 单元：`flutter test` 134 通过（含 6 个新增），`cd native && go test ./...` 通过，`flutter analyze` 无新增告警。
+  - 模拟器实测（release APK, emulator-5554, 默认 -gpu auto）：`deviceInfo emulator=true`；像素 f1 mean=67.4 std=49.6、f2 mean=52.2 std=37.4 diff=40.4，两帧均「出画」且画面变化；`Could not create EGL context`=0、`EGL_BAD_ATTRIBUTE`=0、`unloading dll`=0、FATAL=0。根因错误归零，黑屏修复生效。
+  - 真机逻辑：单测断言 emulator=false 时 optimized→`auto-safe`、hardware→`mediacodec-copy`、software→`no`，与改动前完全一致。
+- **设计决策**：
+  - hwdec 仍在 `_configure()` 经 setProperty 下发（不依赖 wid，安全）；vo 必须构造期注入（wid=0 时 setProperty('vo') 触发 `vo_mediacodec_embed.c:40` 断言 SIGABRT）。
+  - 用户显式选 hardware/software 时尊重原取值，不被模拟器回退覆盖（FR-5）。由于 `vo=mediacodec_embed` 仅支持 surface mediacodec，模拟器下非默认档位可能不出画——属用户主动选择，留 Task 6 在设置页补充提示文案。
+- **下一步（Round 8）**：Task 6 模拟器设置页轻量提示（按需）→ Task 7 双端对照回归（模拟器出画 + 真机硬解无回退）→ Task 8 质量门禁与文档收尾。

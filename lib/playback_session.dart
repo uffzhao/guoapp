@@ -33,6 +33,31 @@ String _diagnostic(Object error) {
   return text.length > 300 ? text.substring(0, 300) : text;
 }
 
+/// 解析实际下发给 mpv 的 `hwdec` 值。
+///
+/// 真机与非 Android 平台与既有逻辑逐行等价；仅在「Android 模拟器 + 用户未手动
+/// 选择解码器（[TelevisionDecoder.optimized]）」时回退为 `mediacodec`（surface
+/// 模式），配合 `vo=mediacodec_embed` 绕过模拟器 gfxstream 的 EGL 建上下文失败。
+///
+/// 用户显式选择 `hardware`/`software` 时一律尊重，不被模拟器回退覆盖。
+String? resolveHwdec(
+  TelevisionDecoder decoder, {
+  required bool isAndroid,
+  required bool isIOS,
+  required bool isMacOS,
+  required bool isWindows,
+  required bool isEmulator,
+}) =>
+    switch (decoder) {
+      TelevisionDecoder.software => 'no',
+      TelevisionDecoder.hardware when isAndroid => 'mediacodec-copy',
+      TelevisionDecoder.hardware when isIOS || isMacOS => 'videotoolbox-copy',
+      _ when isWindows => 'd3d11va-copy',
+      _ when isAndroid => isEmulator ? 'mediacodec' : 'auto-safe',
+      _ when isMacOS => 'auto-safe',
+      _ => null,
+    };
+
 class PlaybackSession extends ChangeNotifier {
   PlaybackSession({
     required this.repository,
@@ -434,16 +459,14 @@ class PlaybackSession extends ChangeNotifier {
   Future<void> _configure(Player target, PlaybackPlan plan) async {
     final platform = target.platform;
     if (platform is! NativePlayer) return;
-    final hwdec = switch (store.playbackPreferences.televisionDecoder) {
-      TelevisionDecoder.software => 'no',
-      TelevisionDecoder.hardware when Platform.isAndroid => 'mediacodec-copy',
-      TelevisionDecoder.hardware when Platform.isIOS || Platform.isMacOS =>
-        'videotoolbox-copy',
-      _ when Platform.isWindows => 'd3d11va-copy',
-      _ when Platform.isAndroid => 'auto-safe',
-      _ when Platform.isMacOS => 'auto-safe',
-      _ => null,
-    };
+    final hwdec = resolveHwdec(
+      store.playbackPreferences.televisionDecoder,
+      isAndroid: Platform.isAndroid,
+      isIOS: Platform.isIOS,
+      isMacOS: Platform.isMacOS,
+      isWindows: Platform.isWindows,
+      isEmulator: emulator,
+    );
     if (hwdec != null) await platform.setProperty('hwdec', hwdec);
     if (Platform.isAndroid) {
       await platform.setProperty('hwdec-codecs', 'all');

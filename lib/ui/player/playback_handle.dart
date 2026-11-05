@@ -26,8 +26,16 @@ class PlaybackHandle {
   }) {
     final main = _player();
     final standby = preopen ? _player() : null;
-    _videos[main] = VideoController(main);
-    if (standby != null) _videos[standby] = VideoController(standby);
+    // 模拟器 gfxstream 下 libmpv `vo=gpu` 无法创建 EGL context（全黑屏），
+    // 改用 `vo=mediacodec_embed` 经 MediaCodec surface 直出 Flutter 纹理。
+    // vo 必须在 VideoController 构造期注入；wid=0 时 setProperty('vo') 会断言崩溃。
+    final configuration = emulator
+        ? const VideoControllerConfiguration(vo: 'mediacodec_embed')
+        : const VideoControllerConfiguration();
+    _videos[main] = VideoController(main, configuration: configuration);
+    if (standby != null) {
+      _videos[standby] = VideoController(standby, configuration: configuration);
+    }
     session = PlaybackSession(
       repository: repository,
       store: store,

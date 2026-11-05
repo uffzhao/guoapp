@@ -81,8 +81,13 @@
 
 ---
 
-## [ ] Task 5: 模拟器专用解码回退（严格门控）
-- **前提修正（Round 5 更新）**: Task 10 已找到并实证出画组合：模拟器下 **`vo=mediacodec_embed`（必须在 [playback_handle.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/player/playback_handle.dart) 的 `VideoController(...)` 构造期经 `VideoControllerConfiguration(vo: ...)` 注入，提前 setProperty 会因 wid=0 原生断言崩溃）+ `hwdec=mediacodec`（surface 模式，非 mediacodec-copy）**，默认 `-gpu auto` 即出画且 EGL 错误归零。故本任务从「hwdec 回退」重塑为「模拟器门控的 vo+hwdec 组合回退」：仍依赖 Task 4 的模拟器标记；真机 vo 保持默认（null→'gpu'），逐行等价。待设计点：① hwdec 优先经 `VideoControllerConfiguration(hwdec: ...)` 在控制器创建期下发（模拟器上 media_kit 默认已降为 `no`，App `_configure()` 又覆盖为 auto-safe，需统一为 mediacodec）；② 用户显式选软解/硬解兼容时与 embed 的兼容策略（embed 仅支持 surface mediacodec；vo=gpu 在模拟器任意 hwdec 均黑屏）；③ 用户偏好门控语义（FR-5）不变。
+## [x] Task 5: 模拟器专用解码回退（严格门控）
+- **完成于**: Round 7（2026-11-05）。TR-5.1/5.2/5.3/5.4 全部通过。
+  - TR-5.1（模拟器默认出画）：release 构建装 emulator-5554，默认偏好下 `DuanjuDevice: deviceInfo emulator=true hardware=ranchu brand=google`，像素指标 f1 mean=67.4 std=49.6、f2 mean=52.2 std=37.4 diff=40.4（阈值 12/12/4），两帧均判定「出画」且画面随时间变化；日志 `Could not create EGL context`=0、`EGL_BAD_ATTRIBUTE`=0、`unloading dll`=0、FATAL=0（残余 `discarded an unknown buffer`=11 为集间/reconfig 良性噪声，无组件卸载）。证据 `build/verify/bsf/task5/`。
+  - TR-5.2（用户选择不被覆盖）：`resolveHwdec` 单测覆盖模拟器 + optimized→`mediacodec`、hardware→`mediacodec-copy`、software→`no`。
+  - TR-5.3（真机逐行等价）：单测覆盖 emulator=false + optimized→`auto-safe`、hardware→`mediacodec-copy`、software→`no`；iOS/macOS/Windows/Linux 路径与改动前完全一致（emulator 标记被忽略）。
+  - TR-5.4：单一入口 `resolveHwdec()` 纯函数 + `playback_handle.dart` 一处 vo 注入，无散落魔法判断。
+- **实现要点**：① [playback_handle.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/player/playback_handle.dart) 构造期对 `emulator=true` 注入 `VideoControllerConfiguration(vo: 'mediacodec_embed')`（main+standby 共用），真机 vo 保持默认 `gpu`；② [playback_session.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/playback_session.dart) 抽出纯函数 `resolveHwdec(decoder, isAndroid, isIOS, isMacOS, isWindows, isEmulator)`，仅在 `isAndroid && isEmulator && decoder==optimized` 时回退为 `mediacodec`（surface 模式，配合 embed 出画），其余分支与原 switch 逐行等价；hwdec 仍在 `_configure()` 经 `setProperty` 下发（vo 必须构造期注入，hwdec setProperty 不依赖 wid）。用户显式选 hardware/software 时尊重原取值（embed 仅支持 surface mediacodec，非默认档位在模拟器可能不出画，属用户主动选择，留 Task 6 文案提示）。
 - **Priority**: high
 - **Depends On**: Task 4, Task 2
 - **Description**:

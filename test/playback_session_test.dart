@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/models.dart';
+import 'package:duanju_app/playback_preferences.dart';
 import 'package:duanju_app/playback_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
@@ -487,5 +488,87 @@ void main() {
     expect(session.stalled, isTrue);
     player.buffer(false);
     expect(session.stalled, isFalse);
+  });
+
+  group('resolveHwdec', () {
+    const android = (isAndroid: true, isIOS: false, isMacOS: false, isWindows: false);
+    const ios = (isAndroid: false, isIOS: true, isMacOS: false, isWindows: false);
+    const macOS = (isAndroid: false, isIOS: false, isMacOS: true, isWindows: false);
+    const windows = (isAndroid: false, isIOS: false, isMacOS: false, isWindows: true);
+    const linux = (isAndroid: false, isIOS: false, isMacOS: false, isWindows: false);
+
+    String? hwdec(
+      TelevisionDecoder decoder, {
+      required bool emulator,
+      required ({bool isAndroid, bool isIOS, bool isMacOS, bool isWindows}) p,
+    }) =>
+        resolveHwdec(
+          decoder,
+          isAndroid: p.isAndroid,
+          isIOS: p.isIOS,
+          isMacOS: p.isMacOS,
+          isWindows: p.isWindows,
+          isEmulator: emulator,
+        );
+
+    test('android emulator default falls back to mediacodec (surface)', () {
+      expect(
+        hwdec(TelevisionDecoder.optimized, emulator: true, p: android),
+        'mediacodec',
+      );
+    });
+
+    test('android real device default stays auto-safe (unchanged)', () {
+      expect(
+        hwdec(TelevisionDecoder.optimized, emulator: false, p: android),
+        'auto-safe',
+      );
+    });
+
+    test('android emulator respects explicit hardware choice (not overridden)', () {
+      expect(
+        hwdec(TelevisionDecoder.hardware, emulator: true, p: android),
+        'mediacodec-copy',
+      );
+    });
+
+    test('android emulator respects explicit software choice (not overridden)', () {
+      expect(
+        hwdec(TelevisionDecoder.software, emulator: true, p: android),
+        'no',
+      );
+    });
+
+    test('android real device hardware/software unchanged', () {
+      expect(
+        hwdec(TelevisionDecoder.hardware, emulator: false, p: android),
+        'mediacodec-copy',
+      );
+      expect(
+        hwdec(TelevisionDecoder.software, emulator: false, p: android),
+        'no',
+      );
+    });
+
+    test('non-android platforms ignore emulator flag and stay unchanged', () {
+      expect(hwdec(TelevisionDecoder.optimized, emulator: true, p: ios), isNull);
+      expect(
+        hwdec(TelevisionDecoder.hardware, emulator: true, p: ios),
+        'videotoolbox-copy',
+      );
+      expect(
+        hwdec(TelevisionDecoder.optimized, emulator: true, p: macOS),
+        'auto-safe',
+      );
+      expect(
+        hwdec(TelevisionDecoder.hardware, emulator: true, p: macOS),
+        'videotoolbox-copy',
+      );
+      expect(
+        hwdec(TelevisionDecoder.optimized, emulator: true, p: windows),
+        'd3d11va-copy',
+      );
+      expect(hwdec(TelevisionDecoder.optimized, emulator: true, p: linux), isNull);
+    });
   });
 }
