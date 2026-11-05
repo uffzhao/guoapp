@@ -308,10 +308,17 @@ func parseTrackSamples(buf []byte, stbl mp4Box) (cencTrack, error) {
 		off += ivSize
 	}
 
+	// stsc：sample 到 chunk 的映射（AAC 音频通常多个 sample 共用一个 chunk）。
+	// 缺省按每 chunk 1 个 sample 处理（视频常见布局）。
+	sampleOffsets, err := expandSampleOffsets(buf, stbl, offsets, sizes)
+	if err != nil {
+		return track, err
+	}
+
 	// 组装 samples（offsets 与 sizes 应对齐；以数量少的为准）
 	n := len(ivs)
-	if len(offsets) < n {
-		n = len(offsets)
+	if len(sampleOffsets) < n {
+		n = len(sampleOffsets)
 	}
 	if len(sizes) < n {
 		n = len(sizes)
@@ -319,12 +326,66 @@ func parseTrackSamples(buf []byte, stbl mp4Box) (cencTrack, error) {
 	track.samples = make([]cencSample, n)
 	for i := 0; i < n; i++ {
 		track.samples[i] = cencSample{
-			offset: offsets[i],
+			offset: sampleOffsets[i],
 			size:   sizes[i],
 			iv:     ivs[i],
 		}
 	}
 	return track, nil
+}
+
+// expandSampleOffsets 依据 stco/co64 的 chunk 偏移与 stsc 的每 chunk sample 数，
+// 按 stsz sample 顺序展开出每个 sample 在文件中的绝对偏移。
+func expandSampleOffsets(buf []byte, stbl mp4Box, chunkOffsets, sizes []int64) ([]int64, error) {
+	perChunk := make([]int, len(chunkOffsets))
+	for i := range perChunk {
+		perChunk[i] = 1
+	}
+	if stscBox, ok := findChild(buf, stbl, "stsc"); ok {
+		qp := boxPayload(buf, stscBox)
+		if len(qp) < 8 {
+			return nil, errCENCInvalid
+		}
+		entries := int(binary.BigEndian.Uint32(qp[4:8]))
+		type stscEntry struct {
+			firstChunk      uint32
+			samplesPerChunk uint32
+		}
+		table := make([]stscEntry, 0, entries)
+		for i := 0; i < entries; i++ {
+			base := 8 + i*12
+			if base+12 > len(qp) {
+				return nil, errCENCInvalid
+			}
+			table = append(table, stscEntry{
+				firstChunk:      binary.BigEndian.Uint32(qp[base : base+4]),
+				samplesPerChunk: binary.BigEndian.Uint32(qp[base+4 : base+8]),
+			})
+		}
+		for chunk := 0; chunk < len(chunkOffsets); chunk++ {
+			spc := uint32(1)
+			// ISO 14496-12：first_chunk 为 1-based（首个 chunk 值为 1）。
+			for _, entry := range table {
+				if entry.firstChunk >= 1 && entry.firstChunk-1 <= uint32(chunk) {
+					spc = entry.samplesPerChunk
+				}
+			}
+			perChunk[chunk] = int(spc)
+		}
+	}
+	sampleOffsets := make([]int64, 0, len(sizes))
+	for chunk, chunkStart := range chunkOffsets {
+		run := int64(0)
+		for k := 0; k < perChunk[chunk]; k++ {
+			index := len(sampleOffsets)
+			if index >= len(sizes) {
+				return sampleOffsets, nil // 末 chunk 可能不足 samples_per_chunk
+			}
+			sampleOffsets = append(sampleOffsets, chunkStart+run)
+			run += sizes[index]
+		}
+	}
+	return sampleOffsets, nil
 }
 
 // decryptSample 用 AES-CTR 解密单个 sample
@@ -338,7 +399,8 @@ func decryptSample(data []byte, iv []byte, key []byte) ([]byte, error) {
 	}
 	iv16 := make([]byte, aes.BlockSize)
 	if len(iv) == 8 {
-		copy(iv16[8:], iv) // 左补 0
+		// ISO 23001-7：8 字节 IV 位于 128 位计数器高 64 位，低 64 位为从 0 开始的块计数。
+		copy(iv16[:8], iv)
 	} else if len(iv) == 16 {
 		copy(iv16, iv)
 	} else {
@@ -478,8 +540,13 @@ func adjustStcoOffsets(moov []byte, delta int64) ([]byte, error) {
 }
 
 // stripBoxesRecursive 递归移除指定类型的 box，返回处理后的 box 字节（含 header，size 已更新）。
-// 对 stsd 额外移除其子 box sinf。
+// stsd 需特殊处理：其 payload 前 8 字节是 version/flags/entry_count（非 box），
+// 加密 sample entry（enca/encv）内的 sinf 必须移除，且 entry 类型要按 sinf/frma
+// 改回原始编码格式（mp4a/avc1/...），否则播放器仍按加密轨道处理。
 func stripBoxesRecursive(buf []byte, b mp4Box, remove map[string]bool) ([]byte, error) {
+	if b.typ == "stsd" {
+		return stripStsd(buf, b)
+	}
 	children, err := childBoxes(buf, b)
 	if err != nil {
 		return nil, err
@@ -487,10 +554,6 @@ func stripBoxesRecursive(buf []byte, b mp4Box, remove map[string]bool) ([]byte, 
 	var payload []byte
 	for _, c := range children {
 		if remove[c.typ] {
-			continue
-		}
-		// stsd 内的 sinf 也要移除
-		if b.typ == "stsd" && c.typ == "sinf" {
 			continue
 		}
 		// 递归处理可能嵌套加密 box 的容器
@@ -506,19 +569,96 @@ func stripBoxesRecursive(buf []byte, b mp4Box, remove map[string]bool) ([]byte, 
 		}
 		payload = append(payload, childBytes...)
 	}
-	// 重新组装 box
-	out := make([]byte, int64(b.hdr)+int64(len(payload)))
-	if b.hdr == 8 {
+	return rebuildBox(b.hdr, b.typ, payload), nil
+}
+
+// stripStsd 重建 stsd：保留 8 字节非 box 头，逐个把加密 sample entry 转成明文 entry。
+func stripStsd(buf []byte, b mp4Box) ([]byte, error) {
+	payload := boxPayload(buf, b)
+	if len(payload) < 8 {
+		return nil, errCENCInvalid
+	}
+	out := make([]byte, 0, len(payload))
+	out = append(out, payload[:8]...) // version/flags + entry_count，原样保留
+	pos := int64(8)
+	for pos+8 <= int64(len(payload)) {
+		entry, err := parseBoxAt(payload, pos)
+		if err != nil {
+			return nil, err
+		}
+		plainEntry, err := decryptSampleEntry(payload, entry)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, plainEntry...)
+		pos += entry.size
+	}
+	return rebuildBox(b.hdr, b.typ, out), nil
+}
+
+// decryptSampleEntry 处理 stsd 中的单个 sample entry：
+// enca/encv 按内部 sinf/frma 还原为原始格式并移除 sinf；其他 entry 原样返回。
+func decryptSampleEntry(stsdPayload []byte, entry mp4Box) ([]byte, error) {
+	raw := stsdPayload[entry.offset : entry.offset+entry.size]
+	// 加密 sample entry 固定字段长度（box header 之后、子 box 之前）
+	var fixedFields int
+	switch entry.typ {
+	case "enca":
+		fixedFields = 28 // AudioSampleEntry（含 version/revision/vendor）
+	case "encv":
+		fixedFields = 78 // VisualSampleEntry
+	default:
+		return raw, nil
+	}
+	childStart := int64(8 + fixedFields)
+	var originalFormat string
+	var sinfStart, sinfEnd int64 = -1, -1
+	for pos := childStart; pos+8 <= int64(len(raw)); {
+		child, err := parseBoxAt(raw, pos)
+		if err != nil {
+			return nil, err
+		}
+		if child.typ == "sinf" {
+			frma, ok := findChild(raw, child, "frma")
+			if !ok {
+				return nil, fmt.Errorf("%w: sinf missing frma", errCENCInvalid)
+			}
+			frmaPayload := boxPayload(raw, frma)
+			if len(frmaPayload) < 4 {
+				return nil, fmt.Errorf("%w: frma too short", errCENCInvalid)
+			}
+			originalFormat = string(frmaPayload[:4])
+			sinfStart, sinfEnd = pos, pos+child.size
+		}
+		pos += child.size
+	}
+	if sinfStart < 0 {
+		// 加密 entry 却没有 sinf：结构异常，交给上层回退
+		return nil, fmt.Errorf("%w: encrypted sample entry missing sinf", errCENCInvalid)
+	}
+	out := make([]byte, 0, int64(len(raw))-(sinfEnd-sinfStart))
+	out = append(out, raw[:8]...)
+	copy(out[4:8], []byte(originalFormat)) // entry 类型改回原始编码格式
+	out = append(out, raw[8:sinfStart]...)
+	out = append(out, raw[sinfEnd:]...)
+	binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+	return out, nil
+}
+
+// rebuildBox 按给定 header 大小与 payload 重组一个 box。
+func rebuildBox(hdr int, typ string, payload []byte) []byte {
+	out := make([]byte, hdr+len(payload))
+	if hdr == 8 {
 		binary.BigEndian.PutUint32(out[0:4], uint32(8+len(payload)))
-		copy(out[4:8], []byte(b.typ))
+		copy(out[4:8], []byte(typ))
 		copy(out[8:], payload)
 	} else {
 		binary.BigEndian.PutUint32(out[0:4], 1)
-		copy(out[4:8], []byte(b.typ))
+		copy(out[4:8], []byte(typ))
 		binary.BigEndian.PutUint64(out[8:16], uint64(16+len(payload)))
 		copy(out[16:], payload)
 	}
-	return out, nil
+	return out
 }
 
 // isCENCSSupported 判断 moov 是否为支持的 CENC 结构（full-sample, moov 在前）。

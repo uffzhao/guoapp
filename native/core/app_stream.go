@@ -206,6 +206,16 @@ func (stream *nativeStreamServer) nativePrepareCENC(session *nativeStreamSession
 	if err != nil {
 		return fallback("strip:" + err.Error())
 	}
+	// moov 与 mdat 之间可能存在 free 等间隔 box（如 faststart 重排后）。
+	// 输出头只保留 moov 前的字节 + strippedMoov + mdat header，间隔被丢弃，
+	// 需再把 stco/co64 偏移减去这段 gap，否则播放器定位到的 sample 全部错位。
+	gap := mdatOff - (moovBox.offset + moovBox.size)
+	if gap != 0 {
+		strippedMoov, err = adjustStcoOffsets(strippedMoov, -gap)
+		if err != nil {
+			return fallback("adjust_stco:" + err.Error())
+		}
+	}
 	// 构造 mdat box header（CTR 解密不改变大小，payload 大小与原文件一致）
 	mdatPayloadSize := session.cencTotalOrig - mdatOff - 8
 	mdatHeader := make([]byte, 8)
