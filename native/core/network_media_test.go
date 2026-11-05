@@ -77,7 +77,7 @@ func TestHuangguoMediaUsesBrowserSessionPageRefererAndPreviewToken(t *testing.T)
 		t.Fatal(err)
 	}
 	defer stream.server.Close()
-	address, token , _ := stream.nativeOpen(media)
+	address, token, _ := stream.nativeOpen(media)
 	defer stream.nativeRelease(token)
 	read := func(address string) string {
 		t.Helper()

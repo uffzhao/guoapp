@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -98,6 +99,26 @@ func TestNativeCENCProxyDecryptsMP4(t *testing.T) {
 	if !bytes.Equal(rangeBody, body[10:71]) {
 		t.Fatalf("range output mismatch: got %d bytes, want %d bytes", len(rangeBody), 61)
 	}
+
+	// 解密计数：全量请求解密 3 个 sample 共 224 字节
+	session := stream.sessions[token]
+	if got := session.cencSamples.Load(); got != 3 {
+		t.Fatalf("decrypted sample count=%d, want 3", got)
+	}
+	if got := session.cencBytes.Load(); got != 224 {
+		t.Fatalf("decrypted bytes=%d, want 224", got)
+	}
+	if session.cencServes.Load() < 1 {
+		t.Fatal("expected at least one mdat decrypt request")
+	}
+	// 诊断事件：moov 解析就绪、无回退
+	_, text := streamDiagnosticEvents(t, stream)
+	if !strings.Contains(text, "stream.cenc_decrypt_ready") || !strings.Contains(text, "samples=3") {
+		t.Fatalf("missing cenc_decrypt_ready diagnostic: %s", text)
+	}
+	if strings.Contains(text, "stream.cenc_fallback") {
+		t.Fatalf("unexpected fallback diagnostic: %s", text)
+	}
 }
 
 // TestNativeCENCFallbackOnUnsupported 验证不支持的 CENC 变体回退到 libmpv 路径。
@@ -127,6 +148,10 @@ func TestNativeCENCFallbackOnUnsupported(t *testing.T) {
 	defer stream.nativeRelease(token)
 	if cencProxied {
 		t.Fatal("expected CENC proxy to fallback (no senc box)")
+	}
+	_, text := streamDiagnosticEvents(t, stream)
+	if !strings.Contains(text, "stream.cenc_fallback") {
+		t.Fatalf("missing cenc_fallback diagnostic: %s", text)
 	}
 }
 

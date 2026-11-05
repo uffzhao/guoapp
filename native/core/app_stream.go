@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,23 +34,26 @@ type nativeStreamAsset struct {
 }
 
 type nativeStreamSession struct {
-	credentials  *providerMediaCredentials
-	mu           sync.Mutex
-	assets       map[string]nativeStreamAsset
-	referer      string
-	key          []byte
-	cencKey      []byte
-	cencIdx      *cencIndex
-	cencHeader   []byte // ftyp + 剥离后的 moov
-	cencMdatOut  int64  // 输出流中 mdat 的起始偏移
-	cencMdatOrig int64  // 原始文件中 mdat 的起始偏移
-	cencTotalOrig int64 // 原始文件总大小
-	cencReady    bool
-	cencErr      error
-	ctx          context.Context
-	cancel       context.CancelFunc
-	lastUsed     time.Time
-	diagnosticID string
+	credentials   *providerMediaCredentials
+	mu            sync.Mutex
+	assets        map[string]nativeStreamAsset
+	referer       string
+	key           []byte
+	cencKey       []byte
+	cencIdx       *cencIndex
+	cencHeader    []byte // ftyp + 剥离后的 moov
+	cencMdatOut   int64  // 输出流中 mdat 的起始偏移
+	cencMdatOrig  int64  // 原始文件中 mdat 的起始偏移
+	cencTotalOrig int64  // 原始文件总大小
+	cencReady     bool
+	cencErr       error
+	cencServes    atomic.Int64 // CENC mdat 请求计数
+	cencSamples   atomic.Int64 // 累计解密 sample 数
+	cencBytes     atomic.Int64 // 累计解密字节数
+	ctx           context.Context
+	cancel        context.CancelFunc
+	lastUsed      time.Time
+	diagnosticID  string
 }
 
 type nativeStreamServer struct {
@@ -149,20 +153,25 @@ func (stream *nativeStreamServer) nativePrepareCENC(session *nativeStreamSession
 	if len(session.cencKey) == 0 {
 		return false
 	}
+	info := nativeStreamDiagnostic{session: session.diagnosticID}
+	fallback := func(reason string) bool {
+		session.cencKey = nil
+		cencPlatformLog("fallback session=" + session.diagnosticID + " reason=" + reason)
+		stream.nativeLog(info, "cenc_fallback", media.URL, "reason="+reason, 0, "video/mp4")
+		return false
+	}
 	ctx, cancel := context.WithTimeout(providerMediaContext(context.Background(), media.credentials), 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, media.URL, nil)
 	if err != nil {
-		session.cencKey = nil
-		return false
+		return fallback("new_request")
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Referer", session.referer)
 	req.Header.Set("Range", "bytes=0-33554431") // 前 32MB 应覆盖 ftyp+moov
 	resp, err := stream.nativeRequest(req)
 	if err != nil {
-		session.cencKey = nil
-		return false
+		return fallback("upstream_" + nativeStreamError(err))
 	}
 	defer resp.Body.Close()
 	headerBytes, _ := io.ReadAll(resp.Body)
@@ -178,27 +187,24 @@ func (stream *nativeStreamServer) nativePrepareCENC(session *nativeStreamSession
 	}
 	mdatBox, ok := findBox(headerBytes, "mdat")
 	if !ok {
-		session.cencKey = nil
-		return false
+		// 前 32MB 内无 mdat：moov 可能在文件末尾，超出当前支持范围
+		return fallback("moov_or_mdat_out_of_head")
 	}
 	mdatOff := mdatBox.offset
 	headerPart := headerBytes[:mdatOff]
 	idx, err := parseCENCIndex(headerPart)
 	if err != nil {
-		session.cencKey = nil
-		return false
+		return fallback("parse:" + err.Error())
 	}
 	idx.key = session.cencKey
 	moovBox, ok := findBox(headerPart, "moov")
 	if !ok {
-		session.cencKey = nil
-		return false
+		return fallback("moov_not_found")
 	}
 	origMoov := headerPart[moovBox.offset : moovBox.offset+moovBox.size]
 	strippedMoov, _, err := stripCENCBoxes(origMoov)
 	if err != nil {
-		session.cencKey = nil
-		return false
+		return fallback("strip:" + err.Error())
 	}
 	// 构造 mdat box header（CTR 解密不改变大小，payload 大小与原文件一致）
 	mdatPayloadSize := session.cencTotalOrig - mdatOff - 8
@@ -214,6 +220,15 @@ func (stream *nativeStreamServer) nativePrepareCENC(session *nativeStreamSession
 	session.cencMdatOut = int64(len(cencHeader))
 	session.cencMdatOrig = mdatOff + 8 // 指向 mdat payload 起始（跳过 8 字节 header）
 	session.cencReady = true
+	trackCount, sampleCount := 0, 0
+	for _, track := range idx.tracks {
+		trackCount++
+		sampleCount += len(track.samples)
+	}
+	detail := fmt.Sprintf("tracks=%d samples=%d header_out=%d mdat_orig=%d total=%d",
+		trackCount, sampleCount, len(cencHeader), session.cencMdatOrig, session.cencTotalOrig)
+	cencPlatformLog("ready session=" + session.diagnosticID + " " + detail)
+	stream.nativeLog(info, "cenc_decrypt_ready", media.URL, detail, 0, "video/mp4")
 	return true
 }
 
@@ -227,6 +242,10 @@ func (stream *nativeStreamServer) nativeCancel(session *nativeStreamSession, rea
 func (stream *nativeStreamServer) nativeRelease(token string) {
 	stream.mu.Lock()
 	if session := stream.sessions[token]; session != nil {
+		if session.cencReady {
+			cencPlatformLog(fmt.Sprintf("session_end session=%s requests=%d samples=%d bytes=%d",
+				session.diagnosticID, session.cencServes.Load(), session.cencSamples.Load(), session.cencBytes.Load()))
+		}
 		stream.nativeCancel(session, "release")
 		delete(stream.sessions, token)
 	}
@@ -486,6 +505,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		session.mu.Unlock()
 
 		if cencErr != nil {
+			cencPlatformLog("failed session=" + session.diagnosticID + " error=" + cencErr.Error())
 			stream.nativeLogError(info, "cenc_decrypt_failed", asset.address, cencErr, contentType)
 			http.Error(writer, "CENC 解密失败", http.StatusInternalServerError)
 			return
@@ -590,6 +610,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 						mdatBytes, _ := io.ReadAll(mdatResp.Body)
 						mdatResp.Body.Close()
 						out := make([]byte, relEnd-relStart)
+						var decryptedSamples, decryptedBytes int64
 						for _, track := range idx.tracks {
 							for _, s := range track.samples {
 								sEnd := s.offset + s.size
@@ -605,6 +626,8 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 								if dErr != nil {
 									continue
 								}
+								decryptedSamples++
+								decryptedBytes += s.size
 								ovStart := s.offset
 								if ovStart < relStart {
 									ovStart = relStart
@@ -617,6 +640,13 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 							}
 						}
 						_, _ = writer.Write(out)
+						if decryptedSamples > 0 {
+							serves := session.cencServes.Add(1)
+							samplesTotal := session.cencSamples.Add(decryptedSamples)
+							bytesTotal := session.cencBytes.Add(decryptedBytes)
+							cencPlatformLog(fmt.Sprintf("decrypt session=%s req=%d range=%d-%d samples=%d cum_samples=%d cum_bytes=%d",
+								session.diagnosticID, serves, relStart, relEnd, decryptedSamples, samplesTotal, bytesTotal))
+						}
 					}
 				}
 			}
