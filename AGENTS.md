@@ -66,6 +66,19 @@ Dart `PlaybackLoader.load` → Go 核心返回本地代理地址（`http://127.0
 - logcat 中 `c2.*.decoder` 硬件解码活跃
 - 注意：模拟器播放画面黑屏是已知问题（libmpv EGL 建上下文失败，非解码失败），排查方法详见下节。
 
+## 红果 CENC 代理解密排障（spec: hongguo-cenc-proxy-decrypt）
+
+红果 MP4 为 CENC AES-CTR full-sample 加密（senc v0 flags=0、8 字节 IV、moov 在前），解密在 Go 本地代理完成（[mp4_cenc.go](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/native/core/mp4_cenc.go) 的 `parseCENCIndex`/`decryptRange`/`stripCENCBoxes`，[app_stream.go](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/native/core/app_stream.go) 的 `nativePrepareCENC`），libmpv 只收到明文 MP4、不再传 `decryption_key`；不支持的变体（subsample、moov 在后、解析失败）回退老的 libmpv key 路径。logcat tag `CENCDecrypt`：`ready tracks/samples/header_out/mdat_orig/total` 为索引就绪，`decrypt` 为按需解密计数，`session_end` 为会话汇总。
+
+真机文件实证要点（2026-11-05 抓包，证据在 gitignored 的 `build/verify/cenc/r3/`）：
+
+- **8 字节 IV 必须放在 128 位计数器的高 64 位**（`iv||0x00…`，低 64 位为从 0 起的块计数，ISO 23001-7）。写成低 64 位时合成 round-trip 测试照样绿、真机全花屏（设备日志只有海量 `Error decoding audio`）。防回归只能靠真实密文 KAT（`TestCENCKnownAnswerHongguoRealFile`），不要只信自造 fixture。
+- 视频轨是 **HEVC（encv 内 frma=hvc1）+ AAC（enca→mp4a）**，两条 track 共用同一 KID；stsd 重建必须按 sinf/frma 改回原始格式并删 sinf（enca 固定字段 28 字节、encv 78 字节）。
+- AAC 音频 stsc 多为每 chunk 1/2 sample 交替（3000+ 条目），必须经 `expandSampleOffsets` 展开，不能拿 stco chunk 偏移当 sample 偏移；`first_chunk` 是 1-based。
+- faststart 文件 moov 与 mdat 间可能有 free box 间隔，输出头丢间隔后必须用 `adjustStcoOffsets(-gap)` 修正。
+- 参考解码：`/opt/homebrew/bin/ffmpeg`（9.0.2，已装）支持 `-decryption_key <hex>` 解 CENC，可对 Go 输出做零错误基准对比。
+- 重新抓上游：签名 URL 时效短；请求必须带 iPhone Safari UA（`config_defaults.go`）与 `Referer: https://novel.snssdk.com/`。临时调试日志（如输出上游 URL/key）用后必须删除，不得提交。
+
 ## 模拟器视频黑屏排查（spec: emulator-black-screen-fix）
 
 - 现象：本机模拟器（`Medium_Phone_API_36.1`）播放时进度/弹幕/音频正常，视频区纯黑；真机（USB 连接手机，序列号以 `adb devices` 为准）正常。

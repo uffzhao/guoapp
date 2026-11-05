@@ -168,7 +168,7 @@
 
 ---
 
-## [/] Task 10: 本地模拟器端到端验证
+## [x] Task 10: 本地模拟器端到端验证
 - **Priority**: high
 - **Depends On**: Task 9
 - **Description**: 
@@ -184,4 +184,4 @@
   - `programmatic` TR-10.2: logcat `CENCDecrypt` 出现 moov 解析成功 + 解密 sample 计数
   - `programmatic` TR-10.3: 拖动进度条后画面继续播放（seek 正常）
   - `human-judgment` TR-10.4: 肉眼确认画面无花屏、音视频同步
-- **Notes**: 模拟器用本地 AVD；参考 emulator-black-screen-fix 的像素验证流程
+- **Notes**: 模拟器用本地 AVD；参考 emulator-black-screen-fix 的像素验证流程。已完成（2026-11-05，pid 18352，release APK 32.3 MB）：播放《持械入宋：第一季》第 1 集起播，`CENCDecrypt: ready tracks=2 samples=9440 header_out=142334`，连续自动连播/选集切换至第 31 集共 14 个 ready 会话，全程 0 `Error decoding`、0 fallback、0 EGL 错误。TR-10.1：p0–p4 五帧 5/5 出画（mean 31.1–59.7、std 25.1–54.4、diff 18.0–49.6）；TR-10.2：ready/decrypt/session_end 计数齐全且整文件解密量对齐；TR-10.3：进度条 seek 后新场景连续出画（seek 序列 mean 30.6–41.7、diff 10.4–45.4、chg 19–75%，含 ep5 内拖动与选集切 ep7/ep31）；TR-10.4：截图人眼复核无花屏、字幕/弹幕与画面同步。集间切换/自动连播瞬间的纯黑帧为切集过渡态（进度 100%），非解码失败。真实文件 KAT 与 Go 重建输出 ffmpeg 零错误基准见 progress.md Round 2。

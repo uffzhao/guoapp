@@ -48,3 +48,15 @@
 - **构建状态**：`libduanju_core.so` 已生成；`app-arm64-v8a-release.apk` 已构建并安装到 emulator-5554（`pm list packages` 确认 `com.duanju.duanju_app`）。
 - **质量门禁**（据上轮摘要）：`go vet`、`go test ./...`、`flutter analyze`、`flutter test`（137 passed）、Kotlin 单测均通过。
 - **下一步（Implementation Phase）**：执行 Task 10 — 在 emulator-5554 启动 App、播放红果剧集、抓 `cenc_decrypt_failed`/CENC 日志、pixel_metrics.py 验证出画、验证 seek、确认 libmpv 未收到 decryption_key。
+
+## Round 2 (Implementation, Task 10 closed, 2026-11-05)
+
+- **根因（真实文件不可播的唯一决定性 bug）**：CENC 8 字节 IV 在 AES-CTR 128 位计数器中的位置写反。ISO 23001-7 规定 8 字节 IV 占**高 64 位**（`iv||block_counter`，低 64 位为从 0 起的块计数），原实现 `copy(iv16[8:], iv)` 放在低 64 位；全部合成 fixture 沿用同一错误约定，导致单测全绿、真机花屏（设备侧 4987 条 `Error decoding audio`）。修复：`mp4_cenc.go` `decryptSample()` 改 `copy(iv16[:8], iv)`。
+- **TDD 闭环**：先把 3 处测试加密助手改为正确约定（mp4_cenc_test.go ×2、app_stream_cenc_test.go），新增 `TestCENCKnownAnswerHongguoRealFile`（HEVC+AAC 两段真实抓包密文 KAT，含 key/iv/明文前缀），确认 5 个失败（RED）→ 生产修复后全绿（GREEN）。合成 round-trip 无法发现约定错误，真实密文 KAT 是唯一可靠守卫。
+- **同批修正的真实文件兼容问题**：① stsd 加密 entry 重建——enca(28B 固定字段)/encv(78B) 按 sinf/frma 改回原始格式（实测视频 frma=hvc1 即 HEVC、音频 mp4a）并移除 sinf，替代原先只删 sinf 的递归逻辑；② AAC stsc 每 chunk 1/2 sample 交替（3374 条），新增 `expandSampleOffsets` 按 stsc 展开 sample 偏移，`first_chunk` 修正为 1-based；③ moov 与 mdat 间 free-box 间隔（实测 8 字节）从头输出中丢弃后，`adjustStcoOffsets(-gap)` 修正 stco/co64。
+- **真实文件离线验证**：临时 harness（已删，env 驱动 `parseCENCIndex`/`stripCENCBoxes`/`adjustStcoOffsets`/`decryptRange`）重建代理输出，`/opt/homebrew/bin/ffmpeg`（9.0.2）解出 HEVC 1080x1920 + AAC 44100 stereo，零错误；与 ffmpeg `-decryption_key` 参考明文一致。抓包：ep1.mp4 5,988,692B（ftyp+moov 218138+free 8+mdat；senc v0 flags=0 full-sample 9440 sample=3875 视频+5565 音频；双 track 同 KID；mdat 0 gap/overlap/tail）。
+- **设备 E2E（emulator-5554，release APK 32.3MB，pid 18352）**：冷启动→选集播第 1 集，`CENCDecrypt: ready tracks=2 samples=9440 header_out=142334 mdat_orig=218182 total=5988692`；自动连播+选集切到第 31 集共 **14 个 ready 会话**，按 pid 过滤全程 **0 `Error decoding`、0 fallback、0 EGL_BAD**。pixel_metrics：p0–p4 5/5 出画（mean 31.06–59.70、std 25.11–54.36、diff 18.02–49.55）；seek 序列（进度条拖动+选集切 ep7/ep31）全部出画（mean 30.55–69.95、diff 10.39–45.43、chg 18.8–75.3%），新场景/字幕连续。切集瞬间纯黑帧（进度 100%）经复核为连播过渡态，非故障。
+- **门禁（全部复跑）**：`go test -race -count=1 ./...` ok 37.997s；`gofmt -l`/`go vet` 干净；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `:app:testDebugUnitTest` BUILD SUCCESSFUL。临时 `debug-upstream` 日志已彻底移除（grep 无残留）。
+- **文件**：`native/core/mp4_cenc.go`（IV 修复、expandSampleOffsets、stripStsd/decryptSampleEntry、rebuildBox）、`native/core/app_stream.go`（free-box gap stco 修正）、两对应测试文件（真实 KAT + 约定修正）；证据在 gitignored 的 `build/verify/cenc/r3/`（ep1.mp4、plain_ref.mp4、go_out.mp4、dissect.txt、p0-4/seek*/n0-1 截图、logcat.log）。
+- **文档**：AGENTS.md 新增「红果 CENC 代理解密排障」章节（IV 高 64 位铁律、hvc1+AAC/sinf/frma、stsc、gap、ffmpeg、抓包 UA/Referer、调试日志纪律）。
+- **结论**：spec 全部 10 个 task 完成，红果 CENC 代理解密在模拟器端到端可用；后续若遇 moov 在后或 subsample 变体走既有 libmpv key 回退路径。
