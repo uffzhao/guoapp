@@ -321,3 +321,27 @@
   - `Error decoding audio` 1713 条严格集中在两个切集秒级窗口（23:26:18–22 共 1351 条：ep61 seek 到 85% 触发 ep61→62→63 快速连播 teardown 风暴；23:32:17–18 共 362 条：自动连播切集），与 AGENTS.md 记载的 reconfig 良性噪声判据完全吻合（切集外约 10 分钟、10+ 干净代理会话零新增，0 视频错误、截图无花屏）。
   - TR-16.3 像素：ep61 起播 p0–p4 **5/5 出画**（mean 38.8–48.2、std 29.7–40.1、diff 18.8–37.6、chg 46–76%，thumbX 338→409）；ep67 q0–q4 5/5（mean 39.5–59.2、diff 29.7–34.8、chg 67.5–72.5%，thumbX 214→292）；seek 组——ep65 前拖至 ~70%（k2 三人营地新场景出画，命中全量解密缓冲无新 Range）、ep67 回拖至开头 s1/s2（mean 40.6/61.2、diff 47.9、chg 85%、thumbX 126→147 重新推进）；ep72 片尾过渡卡纯黑（进度 100%，既往轮次已定性的切集过渡态），ep73 u1/u2 起播即出画（mean 63.5/131.3、diff 84.5、chg 92.7%，城门马队场景）。截图人眼复核人物/字幕/弹幕清晰无花屏。
   - 如实记录：本轮用户 seek 均命中 req1 整文件解密后的播放器缓冲（每集 3–7.4MB，整文件一次 serve），未产生用户触发的 mid-mdat Range decrypt 行；Range 随机访问由 Go 单测（TR-12.1/12.2 100% 覆盖）、自然 tail Range（264f）及 Round 5/7 e2e 持续担保。结论：HEAD c72805b 在全新会话重建包上回归通过，AC-1–AC-8 维持满足。
+
+---
+
+## [x] Task 17: Round 9 本地模拟器回归验证（全新会话复验 HEAD 5335504）
+- **Priority**: high
+- **Depends On**: Task 16
+- **Description**:
+  - 全新会话对 HEAD 5335504（相对 c72805b 仅 progress/tasks 文档改动、零生产代码变更）做完整回归
+  - 复跑全部质量门禁：`gofmt -l`、`go vet`、`go test -race -count=1 ./...`、`flutter analyze`、`flutter test`（137）、Kotlin `cleanTestDebugUnitTest testDebugUnitTest`
+  - 重新编译 Go 核心 + release APK，安装到 emulator-5554（冷启动）
+  - 播放红果剧集：CENCDecrypt ready/decrypt/session_end 日志，统计 fallback / cenc_decrypt_failed / Error decoding / decryption_key / EGL_BAD
+  - pixel_metrics 多帧出画 + seek 后继续出画，截图人眼复核
+- **Acceptance Criteria Addressed**: AC-4, AC-8
+- **Test Requirements**:
+  - `programmatic` TR-17.1: 全部门禁全绿
+  - `programmatic` TR-17.2: CENCDecrypt 代理会话存在且闭合，fallback 仅网络类（无 parse/strip/variant 拒绝），0 cenc_decrypt_failed / 0 视频解码错误 / 0 decryption_key / 0 EGL_BAD
+  - `programmatic` TR-17.3: 多帧 mean/std/diff 达阈值，seek 后继续出画
+- **Notes**: 已完成（2026-11-05，HEAD 5335504 零代码改动，`git diff c72805b..HEAD` 仅 progress/tasks 两个文档；重编 libduanju_core.so 15,704,208B + release APK 32.3MB，5 个必需 .so 齐全，install Success，冷启动 pid 7441，证据 gitignored 的 `build/verify/cenc/r14/`）。
+  - TR-17.1 门禁全绿：`gofmt -l`/`go vet ./...` 干净；`go test -race -count=1 ./...` ok 39.5s 无 race（core）；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `cleanTestDebugUnitTest testDebugUnitTest` 8 tests/0 failures（XML 23:42 新鲜）。
+  - TR-17.2 设备会话 23:44–23:55（约 11 分钟，ep79 手动起播，受控 seek，自动连播至 ep87）：CENCDecrypt 合计 **15 ready / 14 decrypt / 13 session_end**。**7 个代理播放会话全部 samples/bytes 平衡闭合**：ep79 `bb9a` requests=3/21,443 samples/15,015,711B；ep80 `d16a` requests=3/20,832/18,549,311B；ep81 `44c4` requests=1/7,436/5,166,845B；ep82 `e69e` requests=2（自然 tail Range `4266708-4406832/278 samples` + 全量重取）/10,225/4,397,236B；`e332` requests=1/7,767/6,203,315B；`9034` requests=1/8,281/9,023,856B；`179c` requests=2（自然 tail `8460733-8644455/229 samples`，与 Round 7 b1ed 同型）/7,331/8,720,769B。6 个 `requests=0` 为下一集 preload 丢弃；force-stop 时在播 f16f 与 preload 68ab 未闭合（预期）。
+  - **本轮网络全程干净**：0 fallback、0 `cenc_decrypt_failed`、0 `head_read:deadline`/`upstream_deadline`/`head_status`/`head_short_body`；0 parse/strip/variant 拒绝（`moov_or_mdat` 0）；全程 0 `Error decoding video`、0 `decryption_key`、0 `EGL_BAD`/`Could not create EGL`、0 FATAL/SIGABRT/panic；`c2.goldfish.hevc.decoder` 206 行活跃。
+  - `Error decoding audio` 2223 条严格集中在 3 个切集秒级窗口（23:46:39–41 共 737、23:48:13–15 共 340、23:52:18–21 共 1146，均 ~293/s，与 Round 7 同速率），分别由「seek 至 80% 快速触底切集」「seek 至 85% 切集」「自然连播切集」触发；窗口外约 8 分钟、7 个干净代理会话（含受控 seek）零新增，0 视频错误、截图无花屏——符合 AGENTS.md 既有 reconfig 良性噪声判据。
+  - TR-17.3 像素：ep79 起播 p0–p4 **5/5 出画**（mean 28.4–109.3、std 24.4–50.9、diff 23.2–72.4、chg 57.4–93.6%，thumbX 188→296→321→348→374）；ep79 seek ~80% k1 出画（mean 63.5/chg 57.4% 新场景），k2 纯黑为 ep79→80 切集过渡（23:46:23–41 间隙）；ep80 k3/k4/k5 3/3（mean 50.3–73.5、diff 51.0/50.6、chg 81.8/82.4%，thumb 190→315→338）；ep82 s1 切集黑帧→s2 出画（84.9/53.6/diff 84.9/chg 94.8%）；ep83/84 t1/t2 出画（69.4/77.1、diff 56、chg 81.5%，thumb 68→307）；ep86 u1 出画，seek ~80% v1/v2 3/3（62.7/69.7、diff 47.7/50.9、chg 75.4/87.3%，thumb 296→489→510，特写「散开」）。人眼复核 p0/k1/k3/s2/t2/u1/v1 人物/字幕/弹幕清晰无花屏、音画同步。
+  - 如实记录：用户 seek（ep80/ep86）均命中 req1 整文件解密后的播放器缓冲（单集 4.4–9.0MB 一次 serve），未新增代理 Range 行；本轮 Range 证据为起播期 libmpv 重叠 mid-mdat Range（ep79 `1284912-`/`1115015-`、ep80 `1417353-`/`1291169-`）与两次自然 tail Range（278/229 samples），用户 seek 随机访问继续由 Go 单测（parseCENCRange/decryptRange 100% 覆盖）及 Round 5/7 mid-mdat seek e2e 担保。结论：HEAD 5335504 在全新会话重建包上回归通过，AC-1–AC-8 维持满足。
