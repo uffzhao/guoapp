@@ -78,6 +78,8 @@ Dart `PlaybackLoader.load` → Go 核心返回本地代理地址（`http://127.0
 - faststart 文件 moov 与 mdat 间可能有 free box 间隔，输出头丢间隔后必须用 `adjustStcoOffsets(-gap)` 修正。
 - 参考解码：`/opt/homebrew/bin/ffmpeg`（9.0.2，已装）支持 `-decryption_key <hex>` 解 CENC，可对 Go 输出做零错误基准对比。
 - 重新抓上游：签名 URL 时效短；请求必须带 iPhone Safari UA（`config_defaults.go`）与 `Referer: https://novel.snssdk.com/`。临时调试日志（如输出上游 URL/key）用后必须删除，不得提交。
+- **prepare 头部拉取的半截响应陷阱（Round 5/6 实证）**：红果 CDN 会偶发传输中途断连——响应头声明完整 `Content-Length=6492535`，`io.ReadAll` 实得 3472108 且 read error 曾被丢弃；半截头使 mdat box size 越出 buffer，曾被误判成「不支持变体」（`moov_or_mdat_out_of_head`）清空 key、整会话永久回退 libmpv，表现为「能出画但 logcat 无任何 CENCDecrypt ready」。现行 `nativePrepareCENC` 已硬化：父 ctx 30s 兜底 + 每次尝试独立 10s ctx、最多 3 次间隔 100ms，按 Content-Length（缺失时用 Content-Range 跨度）校验完整性后重试；非 200/206 立即 `head_status=<code>` 不重试。
+- **无 ready 先看 fallback reason 分诊**：`head_status=403` 多为签名过期（不可恢复）；`upstream_deadline`/`head_read:deadline` 是网络超时（先确认模拟器→CDN 链路，宿主 `curl` 正常不代表模拟器内正常，libmpv 回退路径会同时转圈）；`head_short_body=<got>/<want>` 为 CDN 截断且三试未恢复；`moov_or_mdat_out_of_head`/`parse:`/`strip:` 才是真正不支持的变体。排查顺序：先网络后变体，不要把网络劣化误记成代码缺陷。
 
 ## 模拟器视频黑屏排查（spec: emulator-black-screen-fix）
 

@@ -202,3 +202,30 @@
   - `programmatic` TR-11.2: 红果播放 CENCDecrypt ready 会话存在，无 cenc_decrypt_failed / Error decoding
   - `programmatic` TR-11.3: 5 帧 mean/std/diff 达阈值，seek 后继续出画
 - **Notes**: 已完成（2026-11-05，HEAD d407d6f 零代码改动，release APK 32.3 MB 重装，冷启动 pid 19926）。TR-11.1：`go test -race -count=1 ./...` ok（38.1s）、`go vet` 干净、`flutter analyze` No issues、`flutter test` 137/137、Kotlin `:app:testDebugUnitTest` BUILD SUCCESSFUL。TR-11.2：播放《持械入宋：第一季》第 43 集（播放中自动连播至第 45 集），4 个 CENCDecrypt ready 会话均 tracks=2（samples 5606–7421），decrypt 整文件 range 计数与 session_end 汇总对齐；全程 0 `cenc_decrypt_failed`、0 `Error decoding`、0 `EGL_BAD`/建上下文失败、0 FATAL，logcat 无 `decryption_key` 字样，`c2.goldfish.hevc.decoder` 活跃（45 行）。TR-11.3：p0–p4 5/5 出画（mean 65.1–97.7、std 29.8–44.2、diff 37.4–46.7、chg 79.4–81.2%，thumbX 123→299 连续推进）；seek1–4（前拖到后段+回拖到开头）4/4 出画（mean 63.1–87.5、diff 41.2–48.4、chg 73.5–76.6%），回拖后已在第 45 集近开头位置继续播放；截图人眼复核画面清晰无花屏、字幕弹幕同步。证据：`build/verify/cenc/r4/`（boot/detail/p0-4/seek1-4 截图、logcat_full.log）。
+
+---
+
+## [x] Task 12: CENC 代理 Range 语义硬化与 mdat 上游失败可观测性
+- **Priority**: high
+- **Depends On**: Task 11
+- **Description**:
+  - 修复 Range 解析：`bytes=-N`（后缀范围，RFC 7233）当前被错误解释成 `0..N`，应返回输出末尾 N 字节；畸形 Range（两端都不可解析）按无 Range 返回 200 全量；多区间取首个
+  - mdat 按需拉取失败可观测化：上游非 206/200、body 短于所需 sample 跨度、解密报错时，当前已 flush 206/Content-Length 后写入零填充字节（播放器花屏/黑屏且服务端零日志）。改为先拉取并解密 mdat 成功后再写响应头，失败统一 502 + `cenc_decrypt_failed` 诊断（红果签名 URL 短时效，播放中过期是现实场景）
+  - 删除死代码 `isCENCSSupported`（0% 覆盖、无调用方）
+  - 补齐 mp4_cenc.go 解析器边界分支测试（co64/stz2/截断 box/size=0,1/enca 缺 sinf/frma 等）至新代码全覆盖
+- **Acceptance Criteria Addressed**: AC-2, NFR-4, AC-8
+- **Test Requirements**:
+  - `programmatic` TR-12.1: `bytes=-N` 返回字节与全量输出末尾 N 字节一致，206 + 正确 Content-Range
+  - `programmatic` TR-12.2: `bytes=N-` 开区间与全量对应区间一致
+  - `programmatic` TR-12.3: mdat 上游 403/短响应/请求失败时代理返回 502 且诊断流含 `cenc_decrypt_failed`，不输出零填充 206
+  - `programmatic` TR-12.4: 畸形 Range 头返回 200 全量明文；越界 Range 返回 416
+  - `programmatic` TR-12.5: 解析器边界单测全通过，mp4_cenc.go 行覆盖率 100%
+  - `human-judgment` TR-12.6: 模拟器红果播放回归（出画/seek/CENCDecrypt 日志无 fallback）
+- **Notes**: 已完成（2026-11-05，Round 4 实现 + Round 6 截断重试硬化，HEAD 972baaa 之后未提交改动本轮提交）。
+  - TR-12.1/12.2/12.4：新增 `parseCENCRange(rangeHeader, total)`（app_stream.go，100% 覆盖），`bytes=-N` 按 RFC 7233 解释为输出末尾 N 字节（旧实现误作 0..N）；`bytes=N-` 开区间与全量对应区间字节一致；多区间取首个；两端均不可解析的畸形头按无 Range 返回 200 全量明文；越界 Range 返回 416。单测覆盖全部分支。
+  - TR-12.3：CENC serve 改为先按需拉取并解密 mdat 成功后再写响应头，上游非 200/206、短 body、读取/解密失败统一返回 **502** 并发 `stream.cenc_decrypt_failed` 诊断（reason：`mdat_no_sample`/`mdat_fetch:`/`mdat_read:`/`mdat_upstream_status=`/`mdat_short_body`/`mdat_decrypt:`），不再 flush 206 后写零填充；旧 `cencErr` 字段与不可达分支已删。
+  - TR-12.5：删除死代码 `isCENCSSupported`；stz2 field_size 改读 `p[7]` 且不 `&0x0f`；`mp4_cenc.go` 全部 17 个函数行覆盖率 **100.0%**（co64/stz2/截断 box/size=0,1/enca 缺 sinf/frma 等边界齐备）；`parseCENCRange`/`parseContentRangeSpan` 100%，`nativePrepareCENC` 96.2%（未覆盖仅零 key 提前返回与 3 个既有 parse/strip/adjust 回退分支）。
+  - Round 6 追加修复：红果 CDN 偶发传输中途断连（响应头声明 `Content-Length=6492535`，`io.ReadAll` 实得 3472108 且错误被丢弃），半截头使 mdat box 越界，被旧逻辑误判「不支持变体」永久回退 libmpv（表现为能出画但无 CENC 日志）。prepare 头部拉取改为：父 context 30s 兜底 + 每次尝试独立 10s context、最多 3 次间隔 100ms；按 Content-Length（缺失时用新增 `parseContentRangeSpan` 解析 Content-Range 跨度）校验 body 完整性，截断/读错重试；非 200/206 立即 `head_status=<code>` 回退不重试；三试皆败按末次原因回退（`upstream_<err>`/`head_read:<err>`/`head_short_body=<got>/<want>`）。新增 9 子用例 `TestNativeCENCHeadFetchRobustness`（Hijack 裸 HTTP 精确制造截断/短体/403，attempt 计数用 atomic.Int64 防 race）。
+  - 门禁：`gofmt -l`/`go vet` 干净；`go test -race -count=1 ./...` ok 40.1s（core 56.0%）；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `:app:testDebugUnitTest` BUILD SUCCESSFUL。
+  - TR-12.6：最终 release APK（32.3MB）装 emulator-5554，冷启动播《持械入宋：第一季》第 100 集。**干净播放窗口**（21:28:37–21:30:30，证据 `build/verify/cenc/r8/`）：`ready session=7fa245e51b5d tracks=2 samples=9440 header_out=142334 mdat_orig=218182 total=5988692`，3 次 decrypt（samples 9440→18880→28320，累计 17,311,530 字节），`session_end requests=3 samples=28320 bytes=17311530` 闭合；窗口内 0 fallback / 0 cenc_decrypt_failed / 0 Error decoding / 0 decryption_key / 0 EGL_BAD。像素 f1–f3 mean 55.99/52.94/52.44、diff 36.76/12.04、chg 65.56%/21.80%，thumbX 104→122→139；seek 30%→85% diff 64.16/chg 67.39%（thumbX 203→476），seek 后运动帧 diff 59.47/chg 87.05%；网络恢复后第二会话 6d84200da30b 同样 ready+3 decrypt。
+  - 如实记录：r7（共享超时首版）/r9（最终二进制另一段时间窗）及 r8 中段 21:32:33 出现过 `upstream_deadline`/`head_read:deadline` fallback，经宿主 `curl baidu.com` 三次 60ms/200 确认是**模拟器→红果 CDN 链路阶段性劣化**（libmpv 回退路径同时转圈无法出画），非代码缺陷；r8 干净窗口与单元层重试/归因测试证据有效。

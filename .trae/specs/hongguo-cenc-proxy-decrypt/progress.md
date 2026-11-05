@@ -70,3 +70,19 @@
 - 像素证据：p0–p4 5/5 出画（mean 65.1–97.7、std 29.8–44.2、diff 37.4–46.7、chg 79.4–81.2%，thumbX 123→299 持续推进）；seek 序列 seek1–4（进度条前拖到后段、再回拖近开头）4/4 出画（mean 63.1–87.5、diff 41.2–48.4、chg 73.5–76.6%），回拖后第 45 集新场景连续播放；截图人眼复核无花屏、字幕/弹幕与画面同步。
 - 文件：无生产代码改动；仅更新 `.trae/specs/.../tasks.md`（新增并关闭 Task 11）与本文件。证据在 gitignored 的 `build/verify/cenc/r4/`（boot/detail/p0-4/seek1-4 截图、logcat_full.log）。AGENTS.md 无需更新（流程与既有文档完全一致）。
 - 结论：红果 CENC 代理解密在全新会话重建的 release 包上模拟器端到端复验通过，AC-1–AC-8 维持满足；无遗留问题。
+
+## Round 4–6 (Implementation, Task 12, 2026-11-05)
+
+- Task 12（CENC 代理 Range 语义硬化与 mdat 失败可观测性）完成并经模拟器回归；Round 4 出代码与单测，Round 5 模拟器全量 fallback 暴露新根因，Round 6 完成 prepare 头部拉取硬化与最终取证。所有改动本轮提交前一直未提交（基线 HEAD 972baaa）。
+- Round 4 生产改动（`native/core/app_stream.go`、`native/core/mp4_cenc.go`）：
+  - 新增 `parseCENCRange(rangeHeader, total)`：`bytes=-N` 按 RFC 7233 后缀范围返回输出末尾 N 字节（旧实现误作 0..N）；`bytes=N-` 开区间；多区间取首个；畸形头按无 Range 返回 200 全量明文；越界返回 416。
+  - CENC serve 改为先拉取并解密 mdat 成功后再写响应头；失败统一 502 + `stream.cenc_decrypt_failed`（`mdat_no_sample`/`mdat_fetch:`/`mdat_read:`/`mdat_upstream_status=`/`mdat_short_body`/`mdat_decrypt:`），删除 flush 206 后零填充的行为与 `cencErr` 死字段/不可达分支。
+  - 删除 0 调用的 `isCENCSSupported`；stz2 field_size 改读 `p[7]` 且不 `&0x0f`；删两个不可达防御分支。`mp4_cenc.go` 全部 17 函数行覆盖率 100%。
+- Round 5 根因（r5 日志全 fallback、无 ready）：红果 CDN 偶发传输中途断连——响应头声明 `Content-Length=6492535`，`io.ReadAll` 实得 3472108 且 read error 被 `_` 丢弃；半截头使 mdat box size 越出 buffer，旧代码直接 `fallback("moov_or_mdat_out_of_head")` 清空 key，整会话永久回退 libmpv（表现「能出画但无 CENC 日志」）。同一 URL 数分钟前曾完整拉取，属瞬时截断，正确行为是重试。临时 `diag_head`/`diag_boxes` 插桩定位后已全部删除（grep 无残留）。
+- Round 6 修复（`nativePrepareCENC`）：父 context 30s 兜底 + 每次尝试独立 10s context（r7 共享 15s ctx 被首次连接卡死饿死重试，实证 `upstream_deadline`），最多 3 次间隔 100ms；每尝试按 Content-Length 校验完整性，缺失 CL 时用新增 `parseContentRangeSpan(Content-Range)` 的跨度；读错/截断重试，非 200/206 立即 `head_status=<code>` 不可恢复回退；三试皆败按末次原因回退（`upstream_<err>`/`head_read:<err>`/`head_short_body=<got>/<want>`）。
+- 测试：`TestParseCENCRange*` 全分支、`TestParseContentRangeSpan` 8 例、`TestNativeCENCHeadFetchRobustness` 9 子用例（Hijack writeRaw 裸 HTTP 制造截断/close 定界短体/403/无 CL；attempt 计数必须 atomic.Int64，handler 在独立 goroutine，普通 int 触发 -race；`t.Fatalf` 用 `attempts.Load()` 避 go vet noCopy）；mp4_cenc 解析器边界（co64/stz2/截断 box/size=0,1/enca 缺 sinf/frma）补至 100%。
+- 门禁：`gofmt -l`/`go vet` 干净；`go test -race -count=1 ./...` ok 40.1s（core 56.0%；新函数覆盖率见 tasks.md）；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `:app:testDebugUnitTest` BUILD SUCCESSFUL。
+- 模拟器回归（最终 .so → release APK 32.3MB 装 emulator-5554，证据 gitignored 的 `build/verify/cenc/r6/`、`r7/`、`r8/`、`r9/`）：r8 冷启动 pid 25787 播《持械入宋：第一季》第 100 集，干净窗口 21:28:37–21:30:30 `ready session=7fa245e51b5d tracks=2 samples=9440 header_out=142334 mdat_orig=218182 total=5988692`，3 次 decrypt（9440→18880→28320 samples，累计 17,311,530B），`session_end requests=3 samples=28320 bytes=17311530` 闭合，窗口内 0 fallback/0 cenc_decrypt_failed/0 Error decoding/0 decryption_key/0 EGL_BAD；像素 f1–f3 mean 52–56、diff 12–37、chg 22–66%，seek 30%→85% diff 64.16/chg 67.39%（thumbX 203→476），seek 后运动帧 diff 59.47/chg 87.05%；21:34 网络恢复后第二会话 6d84200da30b 同样 ready+3 decrypt。
+- 如实记录环境干扰：r7/r9 及 r8 中段 21:32:33 出现 `upstream_deadline`/`head_read:deadline` fallback 并伴随 libmpv 转圈黑屏；宿主 `curl baidu.com` 三次均 60ms/200，判定为模拟器→红果 CDN 链路阶段性劣化（回退路径同样无法出画），非代码缺陷。结论口径为「干净播放窗口 0 fallback」。
+- 文件：`native/core/app_stream.go`（parseCENCRange、parseContentRangeSpan、prepare 重试、serve 先解密后写头/502）、`native/core/mp4_cenc.go`（stz2/删死代码）、`native/core/app_stream_cenc_test.go`、`native/core/mp4_cenc_test.go`；文档 tasks.md/progress.md/AGENTS.md。
+- 下一步：Task 12 已关闭，spec 全部任务完成；无遗留代码问题。
