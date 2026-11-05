@@ -200,9 +200,10 @@
 
 ---
 
-## [ ] Issue 1: libmpv 在模拟器 Surface 上 GLES2 EGL context 创建 100% 失败（黑屏共因）
+## [x] Issue 1: libmpv 在模拟器 Surface 上 GLES2 EGL context 创建 100% 失败（黑屏共因）
 - **Discovered During**: Task 2
 - **Blocks Current Task**: 否。Task 3 已否定关闭；**Round 5/Task 10 已找到应用层出画路径（绕过而非修复 EGL）**，Task 5 解除阻塞并重塑为 `vo=mediacodec_embed + hwdec=mediacodec` 的模拟器门控组合。EGL 失败本身仍未被“修复”（gfxstream/镜像层），但不再阻塞业务目标。
+- **关闭说明（Round 11）**: 本 issue 以「绕过」方式闭环，非平台层修复。落地态（Task 5）：模拟器默认 `vo=mediacodec_embed` + `hwdec=mediacodec`（MediaCodec surface 直出 media_kit wid Surface → SurfaceTexture → Flutter 外部纹理），整体绕开 libmpv 自建 GLES2 EGL context；真机仍 `vo=gpu` + `hwdec=auto-safe` 逐行等价。Task 7 双端回归验证：模拟器出画且 `EGL_BAD_ATTRIBUTE`/建上下文失败归零，真机走 Qualcomm 硬解 `c2.qti.hevc.decoder`。gfxstream/镜像层的 EGL 兼容缺陷本身未修复，若未来需要 `vo=gpu` 画质特性再按平台问题向上游升级。本 spec 全部任务与 issue 至此闭环。
 - **Description**:
   - 现象：4 种 `-gpu` 模式（auto/host/angle_indirect/swiftshader_indirect）× 3 档 hwdec（auto-safe/mediacodec-copy/no）共 12 组合视频区全部纯黑（mean/std/diff 全 0）。
   - 实际失效点：libmpv `vo/gpu/opengl` 在 media_kit_video 提供的 wid Surface 上 `Trying to create GLES 2.x + context.` 后立即 `Could not create EGL context for GLES 2.x +!` → `Failed initializing any suitable GPU context!` → VO 初始化失败；EGL Display 查询正常（EGL_VERSION=1.4 Android META-EGL），全矩阵无一次成功后的 `GL_VERSION=`。

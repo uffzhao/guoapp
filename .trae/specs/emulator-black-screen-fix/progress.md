@@ -138,3 +138,16 @@
 - **门禁全绿**：`flutter analyze` No issues found；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137 passed（含 3 新增 + resolveHwdec 6 + app_device 7）；`cd native && go test ./...` ok；无插桩残留。
 - **spec 闭环状态**：Task 1-10 与 Issue 1 全部 `[x]`，AC-1 至 AC-8 全部满足。本 spec（emulator-black-screen-fix）可结项。
 - 改动文件：`lib/ui/settings/settings_sections.dart`、`test/settings_sections_test.dart`、`tasks.md`、`progress.md`。
+
+## Round 11（Implementation，2026-11-05）— 最终质量门禁复核 + Issue 1 关闭，spec 全闭环
+
+- 设备口径按用户重申执行：模拟器只用本机 AVD，真机只用 USB 连接电脑的手机（本轮仅门禁复核与文档收尾，未涉及设备实测）。
+- 背景：Round 10 完成 Task 6 后，spec 的 Task 1–10 全部 `[x]`，AC-1 至 AC-8 均已满足；仅剩 Issue 1（gfxstream EGL context 失败共因）状态为 `[ ]`，但其已于 Round 5/Task 10 通过 `mediacodec_embed` 方案被绕过、不再阻塞业务目标。
+- **最终质量门禁复核（全绿）**：
+  - `flutter analyze` → `No issues found!`（6.2s）
+  - `flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` → **137 passed**（含 `resolveHwdec` 6 用例、`app_device` 7 用例、`settings_sections` 3 用例）
+  - `cd native && go test ./...` → `ok duanjuapp/native/core`
+  - Kotlin JVM `cd android && JAVA_HOME=17 ./gradlew :app:testDebugUnitTest` → BUILD SUCCESSFUL（`EmulatorDetectorTest` 通过）
+- **Issue 1 关闭**：状态由 `[ ]` 改为 `[x]`，新增「关闭说明」——本 issue 以「绕过」方式闭环（非平台层修复）：模拟器默认 `vo=mediacodec_embed` + `hwdec=mediacodec` 绕开 libmpv 自建 GLES2 EGL context；真机仍 `vo=gpu` + `hwdec=auto-safe` 逐行等价。gfxstream/镜像层 EGL 缺陷本身未修复，若未来需 `vo=gpu` 画质特性再按平台问题升级。
+- **spec 闭环状态**：Task 1–10 与 Issue 1 全部 `[x]`，AC-1 至 AC-8 全部满足，质量门禁全绿，工作树干净。本 spec（emulator-black-screen-fix）正式结项。
+- 改动文件：`tasks.md`（Issue 1 标记 `[x]` + 关闭说明）、`progress.md`（本轮总结）。
