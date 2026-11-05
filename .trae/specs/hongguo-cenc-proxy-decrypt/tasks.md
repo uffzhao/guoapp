@@ -252,3 +252,26 @@
   - 新观测（非缺陷）：详情页/播放器会为下一集做 **preload**（nativeOpen 预建索引但不 serve，表现为 `ready ... session_end requests=0`，如 5c21/d289/b9ae/431670），切集时丢弃重建播放会话。
   - TR-13.3 像素：ep91 起播截图即出画；ep95 p0-p4 5/5（mean 21.9–49.5、std 20.2–51.7、diff 30.3–51.1、chg 54.6–74.7%，thumb 431→518）；ep100 代理会话 seek 序列 ts1/ts2 + t4-t6 均出画（mean 42.7–92.4、diff 38.5–59.8、chg 70–84%，seek 触发的 mid-mdat Range decrypt 与上述日志一一对应），截图人眼复核人物/字幕/弹幕清晰无花屏。ep98 在劣化窗口曾短暂卡黑，网络恢复后 ep99 自动恢复，符合既往环境干扰口径。
   - 操作校准：播放器进度条在 **y≈2136**（y=2160 会点到选集面板不触发 seek）；详情页选集格 ep91 中心约 (139,1550)（91-100 tab 两行格 y≈1490-1770）；点选集格直接起播；进度条拖动后可能进入暂停态，点中央播放钮恢复（t0-t2 静态即此原因，非解码冻结）。
+
+---
+
+## [x] Task 14: Round 6 本地模拟器回归验证（全新会话复验 HEAD 882ac85）
+- **Priority**: high
+- **Depends On**: Task 13
+- **Description**:
+  - 全新会话对 HEAD 882ac85（相对 67b4d62 仅 docs 改动、零生产代码变更）做完整回归
+  - 复跑全部质量门禁：`gofmt -l`、`go vet`、`go test -race -count=1 ./...`、`flutter analyze`、`flutter test`（137）、Kotlin `:app:testDebugUnitTest`
+  - 重新编译 Go 核心 + release APK，安装到 emulator-5554（冷启动）
+  - 播放红果剧集：CENCDecrypt ready/decrypt/session_end 日志，统计 fallback / cenc_decrypt_failed / Error decoding / decryption_key / EGL_BAD
+  - pixel_metrics 多帧出画 + seek 后继续出画，截图人眼复核
+- **Acceptance Criteria Addressed**: AC-4, AC-8
+- **Test Requirements**:
+  - `programmatic` TR-14.1: 全部门禁全绿
+  - `programmatic` TR-14.2: CENCDecrypt ready 代理会话存在且闭合（或网络劣化时 libmpv 回退正常出画，AC-6），无 parse/strip/variant 类拒绝、0 Error decoding
+  - `programmatic` TR-14.3: 多帧 mean/std/diff 达阈值，seek 后继续出画
+- **Notes**: 已完成（2026-11-05，HEAD 882ac85 零代码改动，`git diff 67b4d62..HEAD` 仅 progress/tasks/AGENTS 三个文档；重编 libduanju_core.so 15,704,208B 22:19 + release APK 32.3MB，5 个必需 .so 齐全，install Success，冷启动 pid 28981，证据 gitignored 的 `build/verify/cenc/r11/`）。
+  - TR-14.1 门禁全绿：`gofmt -l`/`go vet ./...` 干净；`go test -race -count=1 ./...` ok 39.7s（无 race）；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `cleanTestDebugUnitTest testDebugUnitTest` BUILD SUCCESSFUL，XML 时间戳 22:19 新鲜执行 8 tests/0 failures。注意 `build_native.py` 必须带 `ANDROID_HOME`（AGENTS.md 已记载），首次漏设时脚本报错且 .so 保持旧产物。
+  - TR-14.2 设备会话 22:20–22:43（约 23 分钟，ep41 手动起播，手动跳 ep50/60/75/80 + 自动连播至 ep77）：CENCDecrypt 合计 **6 ready / 4 decrypt / 6 session_end / 32 fallback**。3 个代理播放会话全部闭合：ep41 `c7d7`（requests=1 samples=4757 bytes=3,870,998）、`8e22`（requests=2：整文件 + **tail Range 4937439-5164382/229 samples**，samples=6837 bytes=5,291,319）、`15d5`（requests=1 samples=5606 bytes=5,617,451）；3 个 ready 为下一集 preload（`cce1`/`ac1a`/`9b5f`，session_end requests=0，行为与 Task 13 观测一致）。**32 个 fallback 全部 reason=`head_read:deadline`**，无一为 parse/strip/variant 拒绝；全程 0 `cenc_decrypt_failed`、0 `Error decoding`、0 `decryption_key`、0 `EGL_BAD`/建上下文失败、0 Fatal；`c2.goldfish.hevc.decoder` 248 行活跃。
+  - 网络环境（如实记录，非代码缺陷）：宿主 baidu 39–41ms/200，模拟器 ping AliDNS 与 www.douyin.com（解析 cdnbuild.net）0% 丢包 8–13ms——ICMP/DNS 正常；但到红果媒体 CDN 的 HTTP 头部拉取在 22:22–22:43 存在长段劣化窗口（prepare 每试 10s ctx ×3 仍超时），其间只有两次短暂恢复（22:21 起播干净窗口、22:26:38–22:27:56 产出 3 ready 中 2 个在 serve）。劣化期 ep42–45/50/60/75/77 均经 **libmpv key 回退路径正常出画**（现场再次验证 AC-6），最差时 ep70/75 转圈数十秒后恢复；与 Task 12/13 记录的「先网络后变体」分诊口径一致。快速手动切集会成倍放大 fallback/preload 日志噪声（32 条），不代表缺陷密度。
+  - TR-14.3 像素：ep41 起播 p0–p4 **5/5 出画**（mean 73.1–88.5、std 45.7–59.7、diff 45.3–61.8、chg 78.9–88.2%，thumbX 111→380 连续推进）；seek 两组——ep42（回退路径）拖到 ~85% 后新场景 s1 出画、随即自动连播 ep44 s3/s4 出画（mean 90–126、diff 86–127）；ep60（回退路径）seek 后 k1/k2 出画（thumb 323→465→486、diff 27–29、chg 66–68%）。截图人眼复核 p0/ep42/now3/now4/now9 人物/字幕/弹幕清晰无花屏、音画同步。
+  - 如实记录：本轮未抓到「用户 seek 触发的代理 mid-mdat Range 解密」（8e22 的 Range 为 libmpv 尾部重取）；该行为由 Go 单测（TR-12.1/12.2，parseCENCRange/decryptRange 100% 覆盖）与 Task 13 ep100 两次 mid-mdat seek Range（4108976-…/2428 samples、1066257-…/7662 samples）持续担保。结论：HEAD 882ac85 在全新会话重建包上回归通过，AC-1–AC-8 维持满足。

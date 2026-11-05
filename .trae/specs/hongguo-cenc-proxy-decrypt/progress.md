@@ -98,3 +98,14 @@
 - 像素：ep95 p0–p4 5/5 出画（mean 21.9–49.5、diff 30.3–51.1、chg 54.6–74.7%，thumb 431→518）；ep100 代理会话 seek 前/后 ts1、ts2、t4–t6 全部出画（mean 42.7–92.4、diff 38.5–59.8、chg 70–84%），Range decrypt 日志与 seek 动作一一对应；截图人眼复核人物/字幕/弹幕清晰无花屏。
 - 操作校准（已并入 AGENTS.md）：播放器进度条 y≈2136（y=2160 点到选集面板）；详情页选集格 ep91≈(139,1550)，点格直接起播；拖动进度条后可能暂停，点中央播放钮恢复；终幕卡片使末次 session_end 延迟到 player 销毁。
 - 结论：HEAD 67b4d62 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；无遗留代码问题，spec 全部任务（1–13）闭环。
+
+## Round 6 (Implementation regression, Task 14, 2026-11-05)
+
+- 全新会话复验 HEAD 882ac85（工作树干净；`git diff 67b4d62..HEAD` 仅 progress.md/tasks.md/AGENTS.md 三个文档，零生产代码改动）：spec 13 个任务均已闭环，本轮新增并完成 Task 14（本地模拟器回归）。
+- 门禁全绿：`gofmt -l`/`go vet ./...` 干净；`go test -race -count=1 ./...` ok 39.7s 无 race；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `cleanTestDebugUnitTest testDebugUnitTest` BUILD SUCCESSFUL（XML 22:19 新鲜，8 tests/0 failures）。重编 `libduanju_core.so`（15,704,208B）+ release APK（32.3MB，5 个必需 .so 齐全），install Success，冷启动 pid 28981。教训：`build_native.py` 必须导出 `ANDROID_HOME`，漏设时脚本直接报错、jniLibs 里只留下旧 .so（ls 易误判成功）。
+- 设备 E2E（22:20–22:43，约 23 分钟；ep41 手动起播，手动跳 ep50/60/75/80 + 自动连播至 ep77，证据 gitignored 的 `build/verify/cenc/r11/`）：CENCDecrypt 共 **6 ready / 4 decrypt / 6 session_end / 32 fallback**。3 个代理播放会话全部闭合——ep41 `c7d7`（requests=1 samples=4757 bytes=3,870,998）、`8e22`（requests=2：整文件 + tail Range 4937439-5164382/229 samples，samples=6837 bytes=5,291,319）、`15d5`（requests=1 samples=5606 bytes=5,617,451）；另 3 个 ready（`cce1`/`ac1a`/`9b5f`）为下一集 preload，session_end requests=0 丢弃，符合 Task 13 既有观测。
+- **32 个 fallback 全部 reason=`head_read:deadline`**，0 个 parse/strip/variant 拒绝；全程 0 `cenc_decrypt_failed`、0 `Error decoding`、0 `decryption_key`、0 `EGL_BAD`/建上下文失败、0 Fatal；`c2.goldfish.hevc.decoder` 248 行活跃。劣化窗口（22:22–22:43，prepare 10s×3 仍超时）内 ep42–45/50/60/75/77 均走 **libmpv key 回退正常出画**（AC-6 现场再验证），ep70/75 最差转圈数十秒后自行恢复。网络分诊：宿主 baidu 39–41ms/200，模拟器 ping AliDNS 与 douyin.com（cdnbuild.net）0% 丢包 8–13ms——ICMP/DNS 正常，仅到媒体 CDN 的 HTTP 路径阶段性劣化，与 Task 12/13 记录同型；快速手动切集会成倍放大 fallback/preload 日志数量。
+- 像素：ep41 起播 p0–p4 5/5 出画（mean 73.1–88.5、std 45.7–59.7、diff 45.3–61.8、chg 78.9–88.2%，thumbX 111→380）；seek 两组——ep42 拖到 ~85% 新场景 s1 出画后自动连播 ep44（s3/s4 mean 90–126、diff 86–127）；ep60 seek 后 k1/k2 出画（thumb 323→465→486、chg 66–68%）。截图人眼复核人物/字幕/弹幕清晰无花屏。
+- 如实记录：本轮未抓到「用户 seek 触发的代理 mid-mdat Range 解密」（8e22 的 Range 为 libmpv 尾部重取）；该行为由 Go 单测（parseCENCRange/decryptRange 100% 覆盖）与 Task 13 ep100 两次 mid-mdat seek Range e2e 持续担保。
+- 文件：无生产代码改动；仅 tasks.md（新增并关闭 Task 14）与本文件。AGENTS.md 无需更新（所有现象均在既有「先网络后变体」分诊章节覆盖）。
+- 结论：HEAD 882ac85 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；无遗留代码问题，spec 全部任务（1–14）闭环。
