@@ -24,7 +24,9 @@
 
 ---
 
-## [ ] Task 2: 受控对照实验矩阵，钉死失效环节
+## [x] Task 2: 受控对照实验矩阵，钉死失效环节
+- **完成于**: Round 3（2026-11-05）。12/12 组合全部跑完并人眼复核，结论表 `build/verify/bsf/matrix.md`（证据 `build/verify/bsf/matrix/<gpu>_<hwdec>/`，脚本 matrix_boot.sh/matrix_run.sh/matrix_all.sh）。TR-2.1 达成（4 GPU×3 hwdec 同口径证据）；TR-2.2 达成（像素 mean/std/diff + 明确判定；sf --latency 在 Android 16 镜像只回 refresh period 一行，fps 通道失效，已改用像素+mpv 日志定性佐证并注明）；TR-2.4 达成（失效序列原文 + 代表帧复核）。**TR-2.3 未达成且如实记录为实验发现：零出画组合**——12 组视频区 mean/std/diff 全 0。
+- **根因修正（颠覆 spec 假设）**：共因是 libmpv `vo/gpu/opengl` 在 media_kit_video 的 Android Surface 上创建 **GLES 2.x EGL context 100% 失败**（EGL_VERSION/VENDOR/CLIENT_APIS 查询正常，无一次成功后的 GL_VERSION），与 GPU 模式、hwdec 均无关；spec 原假设的「goldfish 硬解输出→EGL 互操作失败（discarded buffer/卸载 dll）」只是硬解次生现象——`hwdec=no` 纯 CPU 软解时这些错误清零仍黑屏。auto≡host（M4 Pro Metal 转换器，GLES3.0）、angle≡swiftshader（ANGLE/Vulkan SwiftShader，GLES3.1）。影响：Task 3 零代码 -gpu 方案不成立（按其描述仅记录「环境方案不足」关闭）；Task 5 单靠 hwdec 回退不能出画，需先攻 EGL 建上下文（候选：兼容渲染开关 duanju_rendering/Skia、mpv gpu-context/GLES 版本属性）。另见 Issue 1。
 - **Priority**: high
 - **Depends On**: Task 1
 - **Description**:
@@ -138,3 +140,26 @@
   - `programmatic` TR-8.2: 代码中无遗留的临时 mpv 诊断级别/硬编码实验参数
   - `human-judgment` TR-8.3: AGENTS.md 根因/启动/回退/验证四要素齐全且可独立照做
 - **Notes**: 严格遵守“仅在用户要求时提交 git”。
+
+---
+
+## [ ] Issue 1: libmpv 在模拟器 Surface 上 GLES2 EGL context 创建 100% 失败（黑屏共因）
+- **Discovered During**: Task 2
+- **Blocks Current Task**: 否（Task 2 已完成）；阻塞 Task 3 成立与 Task 5 的出画目标
+- **Description**:
+  - 现象：4 种 `-gpu` 模式（auto/host/angle_indirect/swiftshader_indirect）× 3 档 hwdec（auto-safe/mediacodec-copy/no）共 12 组合视频区全部纯黑（mean/std/diff 全 0）。
+  - 实际失效点：libmpv `vo/gpu/opengl` 在 media_kit_video 提供的 wid Surface 上 `Trying to create GLES 2.x + context.` 后立即 `Could not create EGL context for GLES 2.x +!` → `Failed initializing any suitable GPU context!` → VO 初始化失败；EGL Display 查询正常（EGL_VERSION=1.4 Android META-EGL），全矩阵无一次成功后的 `GL_VERSION=`。
+  - 预期：至少一种组合能建成上下文并出画；实际零组合。
+  - 硬解路径的 `MediaCodec discarded an unknown buffer`（4-8 次）与 `unloading dll`（1 次）是次生现象：`hwdec=no`（日志 `vd: Using software decoding.`，goldfish 解码器 0 行）时二者清零但仍黑屏。
+- **Evidence / Signals**:
+  - 结论表：`build/verify/bsf/matrix.md`；原始证据：`build/verify/bsf/matrix/*/logcat.txt`（搜索 `Could not create EGL context`、`GL_VERSION=`）、counters.txt、metrics.txt、frame_0..5.png。
+  - 系统层伴随：每组 4-5 次 `GFXSTREAM [egl.cpp(1722)] error 0x3004 (EGL_BAD_ATTRIBUTE)`，与 mpv 建上下文尝试时序相邻；ANGLE 模式（宣称 GLES 3.1）下申请 GLES2 同样失败。
+  - Flutter 自身 EGL/UI 全程正常，故障仅限 libmpv 自建上下文。
+- **Steps to Reproduce**:
+  1. 冷启动 `Medium_Phone_API_36.1`（任一 `-gpu` 模式），安装诊断构建（MPVLogLevel.v + 日志转发）。
+  2. 设置中任选一档解码方式，播放红果站源任一 HEVC 剧集。
+  3. logcat 观察 `vo/gpu/opengl: Could not create EGL context for GLES 2.x +!`，截图视频区全黑。
+- **Notes**:
+  - 下一候选方向（下一会话决策）：① 验证既有兼容渲染开关 `duanju_rendering`（`--enable-impeller=false` 切 Skia）是否改变 Video 输出 Surface/纹理形态；② 研究 media_kit/libmpv android gpu-context 属性（gpu-context=auto、GLES 版本强制、vo=gpu-next）；③ 若应用层均不可绕过，按 gfxstream/镜像兼容问题记录并升级决策（超出本 spec 应用层范围）。
+  - 测量备注：`dumpsys SurfaceFlinger --latency <BLAST>` 在 Android 16 gfxstream 镜像只返回 refresh period（16666666ns）无帧环，后续验证 fps 需换通道（如 mpv 内部 fps/掉帧日志或 Choreographer）。
+

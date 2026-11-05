@@ -54,15 +54,17 @@ Dart `PlaybackLoader.load` → Go 核心返回本地代理地址（`http://127.0
 - 进度条持续推进
 - 弹幕文本刷新
 - logcat 中 `c2.*.decoder` 硬件解码活跃
-- 注意：模拟器 goldfish 解码器会触发 `EGL_BAD_ATTRIBUTE` 渲染告警，画面黑屏但播放实际在进行（详见下节）。
+- 注意：模拟器播放画面黑屏是已知问题（libmpv EGL 建上下文失败，非解码失败），排查方法详见下节。
 
 ## 模拟器视频黑屏排查（spec: emulator-black-screen-fix）
 
-- 现象：本机模拟器（`Medium_Phone_API_36.1`，gpu=auto）播放时进度/弹幕/音频正常，视频区纯黑；真机（USB 连接的 BAL-AL00）正常。
-- 已确认基线（证据：`build/verify/bsf/`）：goldfish HEVC 软解建面成功（`setSurfaceSize 1080 1920`）后立即 `MediaCodec discarded an unknown buffer` → 组件卸载 → `GFXSTREAM egl.cpp EGL_BAD_ATTRIBUTE`；像素量化视频区 `mean/std/diff 全为 0` 而进度条持续推进。
-- 根因（待 Task 2 对照矩阵最终锁定）：故障隔离在「goldfish 解码输出 → libmpv EGL/外部纹理」互操作，非网络/解码逻辑/业务问题。
-- 处置杠杆：A) 模拟器冷启动换 `-gpu host|angle_indirect|swiftshader_indirect`（零代码）；B) 模拟器下 hwdec 由 `auto-safe` 回退 `mediacodec-copy`/`no`（应用内，严格门控、尊重用户手动选择）。最终结论与矩阵表见 `build/verify/bsf/matrix.md`（Task 2 产出）。
-- 设备口径：模拟器只用本机 AVD，真机只用当前 USB 连接手机（序列号以 `adb devices` 实测为准）。
+- 现象：本机模拟器（`Medium_Phone_API_36.1`）播放时进度/弹幕/音频正常，视频区纯黑；真机（USB 连接手机，序列号以 `adb devices` 为准）正常。
+- 根因（Round 3 GPU×hwdec 12 组矩阵实证，结论表 `build/verify/bsf/matrix.md`）：libmpv `vo/gpu/opengl` 在 media_kit_video 提供的 Android Surface 上 **GLES 2.x EGL context 创建 100% 失败**（EGL Display 查询正常、无成功后的 `GL_VERSION`，日志 `Could not create EGL context for GLES 2.x +!` → `Failed initializing any suitable GPU context!`），与 `-gpu` 模式、hwdec 档位均无关；Flutter 自身 EGL/UI 正常。硬解路径的 `MediaCodec discarded an unknown buffer`/组件卸载只是次生现象——`hwdec=no` 纯软解时二者清零仍黑屏。
+- 已排除的杠杆：四种 `-gpu` 模式全黑且两两等价（auto≡host：Metal 转换器 GLES3.0；angle≡swiftshader：ANGLE/SwiftShader GLES3.1，申请 GLES2 同样失败）；三档 hwdec（auto-safe/mediacodec-copy/no）全黑。即「零代码换 GPU 模式」与「仅回退 hwdec」都不足以出画。
+- 候选方向（未定，见 spec tasks.md Issue 1）：① 既有兼容渲染开关 `duanju_rendering`（`--enable-impeller=false` 切 Skia）；② media_kit/libmpv gpu-context/GLES 版本属性或 `vo=gpu-next`。
+- 矩阵复跑：证据脚本在 `build/verify/bsf/`（该目录被 gitignore）：`matrix_boot.sh <auto|host|angle_indirect|swiftshader_indirect>` 冷启动，`matrix_run.sh <mode> <optimized|hardware|software> <ep_x> <ep_y>` 跑单组合，`matrix_all.sh` 跑全量 12 组；产物在 `matrix/<gpu>_<hwdec>/`。诊断构建曾临时把 [playback_handle.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/player/playback_handle.dart) 的 `MPVLogLevel.error` 提升到 `.v` 并转发 `player.stream.log`（tag=mpvdiag），用后必须还原。
+- 设备口径：模拟器只用本机 AVD，真机只用当前 USB 连接手机，不用云真机替代。
+- 测量注意：`dumpsys SurfaceFlinger --latency` 在 Android 16 gfxstream 镜像只回 refresh period 一行、无帧环，fps 需换通道；出画判定用 `pixel_metrics.py` 的视频区 mean/std/frame_diff（阈值 mean≥12、std≥12、diff≥4）+ 截图人眼复核。
 
 ## UI 交互（adb input tap 坐标定位）
 

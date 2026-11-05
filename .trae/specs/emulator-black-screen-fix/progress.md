@@ -26,3 +26,15 @@
 - 文档：AGENTS.md 新增「模拟器视频黑屏排查」小节（现象/基线证据/根因假设/两个处置杠杆/设备口径）与像素分析环境说明；证据清单见 `build/verify/bsf/README.md`（该目录在 build/ 下，gitignore，不入库）。
 - 决策：默认 mpv 日志级别下无 hwdec/vo 明细，Task 2 矩阵开始时再临时提升并收尾还原；本轮保持模拟器开机（auto 模式），下轮直接进入 Task 2 GPU×hwdec 对照矩阵，GPU 模式切换需关机冷启动。
 - 下一步：Task 2——`-gpu auto/host/angle_indirect/swiftshader_indirect` × `hwdec auto-safe/mediacodec-copy/no` 受控矩阵，产出 `build/verify/bsf/matrix.md`，回答 spec Open Questions。
+
+## Round 3（Implementation，2026-11-05）— Task 2 完成：GPU×hwdec 受控矩阵（12/12），根因修正为 EGL context 创建失败
+
+- 设备口径：模拟器仅用本机 `Medium_Phone_API_36.1`（emulator-5554，android-36.1 playstore arm64-v8a），四种 GPU 模式均以 `-no-snapshot-load/save` 冷启动；真机本轮不参与（保持 USB 在线，留待 Task 7）。
+- 实验执行：4 GPU（auto/host/angle_indirect/swiftshader_indirect）× 3 hwdec（optimized=auto-safe / hardware=mediacodec-copy / software=no）= 12 组合，每组固定《持械入宋：第一季》一集（19/20/15/16），起播后 12 秒 6 帧 + 全量 logcat（临时插桩 MPVLogLevel.v 转发 tag=mpvdiag）+ 计数 + SurfaceFlinger latency。脚本 matrix_boot.sh/matrix_run.sh/matrix_all.sh，证据 `build/verify/bsf/matrix/<gpu>_<hwdec>/`，结论表 `build/verify/bsf/matrix.md`。
+- 核心发现（颠覆 spec 原假设）：12 组全部黑屏（视频区 mean/std/diff 全 0，已人眼复核代表帧）。真正共因是 libmpv `vo/gpu/opengl` 在 media_kit_video 的 wid Surface 上创建 GLES 2.x EGL context 100% 失败：`EGL_VERSION=1.4 Android META-EGL/EGL_VENDOR/EGL_CLIENT_APIS` 查询正常 → `Trying to create GLES 2.x + context.` → fatal `Could not create EGL context for GLES 2.x +!` → `Failed initializing any suitable GPU context!`，全矩阵无成功后的 `GL_VERSION=`；每组伴随 4-5 次 `GFXSTREAM egl.cpp(1722) EGL_BAD_ATTRIBUTE`。Flutter 自身 EGL/UI 全程正常。
+- 次生现象澄清：基线所见的 goldfish `discarded an unknown buffer`（4-8 次）+ `unloading dll` 只在硬解两档出现；`hwdec=no` 时日志确认 `vd: Using software decoding.`、goldfish 解码器 0 行、discarded/unloading 清零，但 EGL 仍失败、仍黑屏。硬解互操作不是根因。
+- 杠杆裁决：auto≡host（渲染器均 Apple M4 Pro Metal 转换器 GLES3.0，host 参数未被该镜像区别对待）；angle≡swiftshader（均 ANGLE over Vulkan SwiftShader，宣称 GLES3.1，申请 GLES2 仍失败）。零代码 -gpu 方案（Task 3）与单改 hwdec（Task 5 原方案）均不足以出画。
+- TR 状态：TR-2.1/2.2/2.4 达成；TR-2.3「至少一个出画组合」如实记为未达成（零出画组合），作为实验发现写入 matrix.md。sf `--latency` 在本镜像只回 refresh period（16666666ns）无帧环，fps 通道失效，改用像素 frame_diff/std + mpv VO 失败日志定性互证。
+- 收尾：临时插桩已还原（playback_handle.dart 与 HEAD 逐字一致，grep 无 mpvdiag/TEMP-INSTRUMENT 残留）；重新构建非插桩 release arm64 APK（32.3MB，libduanju_core.so 15.6MB 复用未重编 Go）并重装模拟器；冷启动冒烟 PID 存活、0 FATAL、0 站源错误、0 mpvdiag 日志，发现页网格正常（截图 `build/verify/bsf/post_revert_launch.png`）。
+- 文档：tasks.md Task 2 标记 [x] 并新增 Issue 1（EGL context 失败共因 + 复现步骤 + 后续方向 + sf latency 失效备注）；AGENTS.md 黑屏小节更新为矩阵实证根因、已排除杠杆、矩阵复跑方式与测量注意。
+- 下一会话建议：先处理 Task 3（按其描述记录「环境方案不足」证据后关闭，不产出推荐启动参数）；随后对 Issue 1 方向做小成本 spike——优先验证 `duanju_rendering` 兼容渲染开关（切 Skia，`--enable-impeller=false`）是否改变 Video 输出 Surface/纹理形态使 mpv 建成上下文，其次研究 mpv gpu-context/GLES 版本属性或 vo=gpu-next；Task 4 模拟器检测作为任何应用内回退的前置可先行。
