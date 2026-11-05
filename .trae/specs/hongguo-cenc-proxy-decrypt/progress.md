@@ -60,3 +60,13 @@
 - **文件**：`native/core/mp4_cenc.go`（IV 修复、expandSampleOffsets、stripStsd/decryptSampleEntry、rebuildBox）、`native/core/app_stream.go`（free-box gap stco 修正）、两对应测试文件（真实 KAT + 约定修正）；证据在 gitignored 的 `build/verify/cenc/r3/`（ep1.mp4、plain_ref.mp4、go_out.mp4、dissect.txt、p0-4/seek*/n0-1 截图、logcat.log）。
 - **文档**：AGENTS.md 新增「红果 CENC 代理解密排障」章节（IV 高 64 位铁律、hvc1+AAC/sinf/frma、stsc、gap、ffmpeg、抓包 UA/Referer、调试日志纪律）。
 - **结论**：spec 全部 10 个 task 完成，红果 CENC 代理解密在模拟器端到端可用；后续若遇 moov 在后或 subsample 变体走既有 libmpv key 回退路径。
+
+## Round 3 (Implementation regression, Task 11, 2026-11-05)
+
+- 全新会话复验 HEAD d407d6f（工作树干净，零代码改动）：spec Tasks 1–10 均已闭环，本轮新增并完成 Task 11（本地模拟器回归）。
+- 门禁全绿：`go vet ./...` 干净；`go test -race -count=1 ./...` ok 38.1s；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `:app:testDebugUnitTest` BUILD SUCCESSFUL。
+- 重建：`build_native.py --platform android --abi arm64-v8a` 重编 `libduanju_core.so`（15,699,760B）；`flutter build apk --release --target-platform android-arm64 --dart-define=ALL_SOURCES=false --split-per-abi --no-pub` 产出 app-arm64-v8a-release.apk（32.3 MB），aapt 核验 5 个必需 .so 齐全，`adb install -r` Success，冷启动新 pid 19926。
+- 设备 E2E（emulator-5554）：发现页「继续第 43 集」→ 详情页起播《持械入宋：第一季》第 43 集，观察期内自动连播至第 45 集。`CENCDecrypt` 共 4 个 ready 会话（3d7bd436/cf356db4/f5f3d4d0/c39adba2，均 tracks=2，samples 5606–7421，total 3.56–5.75 MB），decrypt 均为整文件 range 拉取、cum_bytes 与文件大小对齐，session_end requests/samples/bytes 汇总闭合。全程 0 `cenc_decrypt_failed`、0 `Error decoding`、0 `EGL_BAD`/建上下文失败、0 FATAL，logcat 全文无 `decryption_key`；`c2.goldfish.hevc.decoder` 45 行活跃（模拟器 mediacodec_embed 直出路径）。
+- 像素证据：p0–p4 5/5 出画（mean 65.1–97.7、std 29.8–44.2、diff 37.4–46.7、chg 79.4–81.2%，thumbX 123→299 持续推进）；seek 序列 seek1–4（进度条前拖到后段、再回拖近开头）4/4 出画（mean 63.1–87.5、diff 41.2–48.4、chg 73.5–76.6%），回拖后第 45 集新场景连续播放；截图人眼复核无花屏、字幕/弹幕与画面同步。
+- 文件：无生产代码改动；仅更新 `.trae/specs/.../tasks.md`（新增并关闭 Task 11）与本文件。证据在 gitignored 的 `build/verify/cenc/r4/`（boot/detail/p0-4/seek1-4 截图、logcat_full.log）。AGENTS.md 无需更新（流程与既有文档完全一致）。
+- 结论：红果 CENC 代理解密在全新会话重建的 release 包上模拟器端到端复验通过，AC-1–AC-8 维持满足；无遗留问题。

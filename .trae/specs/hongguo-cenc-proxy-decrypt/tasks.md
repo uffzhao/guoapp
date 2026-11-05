@@ -185,3 +185,20 @@
   - `programmatic` TR-10.3: 拖动进度条后画面继续播放（seek 正常）
   - `human-judgment` TR-10.4: 肉眼确认画面无花屏、音视频同步
 - **Notes**: 模拟器用本地 AVD；参考 emulator-black-screen-fix 的像素验证流程。已完成（2026-11-05，pid 18352，release APK 32.3 MB）：播放《持械入宋：第一季》第 1 集起播，`CENCDecrypt: ready tracks=2 samples=9440 header_out=142334`，连续自动连播/选集切换至第 31 集共 14 个 ready 会话，全程 0 `Error decoding`、0 fallback、0 EGL 错误。TR-10.1：p0–p4 五帧 5/5 出画（mean 31.1–59.7、std 25.1–54.4、diff 18.0–49.6）；TR-10.2：ready/decrypt/session_end 计数齐全且整文件解密量对齐；TR-10.3：进度条 seek 后新场景连续出画（seek 序列 mean 30.6–41.7、diff 10.4–45.4、chg 19–75%，含 ep5 内拖动与选集切 ep7/ep31）；TR-10.4：截图人眼复核无花屏、字幕/弹幕与画面同步。集间切换/自动连播瞬间的纯黑帧为切集过渡态（进度 100%），非解码失败。真实文件 KAT 与 Go 重建输出 ffmpeg 零错误基准见 progress.md Round 2。
+
+---
+
+## [x] Task 11: Round 3 本地模拟器回归验证（全新会话复验）
+- **Priority**: high
+- **Depends On**: Task 10
+- **Description**:
+  - 全新会话对 HEAD（d407d6f）做一次完整回归：复跑全部质量门禁
+  - 重新编译 Go 核心 + release APK，安装到 emulator-5554（冷启动）
+  - 播放红果剧集：CENCDecrypt 日志（ready/decrypt/session_end、0 fallback、0 Error decoding）
+  - pixel_metrics 5 帧出画 + seek 后继续出画
+- **Acceptance Criteria Addressed**: AC-4, AC-8
+- **Test Requirements**:
+  - `programmatic` TR-11.1: go test -race ./...、flutter analyze、flutter test（137）、Kotlin 单测全绿
+  - `programmatic` TR-11.2: 红果播放 CENCDecrypt ready 会话存在，无 cenc_decrypt_failed / Error decoding
+  - `programmatic` TR-11.3: 5 帧 mean/std/diff 达阈值，seek 后继续出画
+- **Notes**: 已完成（2026-11-05，HEAD d407d6f 零代码改动，release APK 32.3 MB 重装，冷启动 pid 19926）。TR-11.1：`go test -race -count=1 ./...` ok（38.1s）、`go vet` 干净、`flutter analyze` No issues、`flutter test` 137/137、Kotlin `:app:testDebugUnitTest` BUILD SUCCESSFUL。TR-11.2：播放《持械入宋：第一季》第 43 集（播放中自动连播至第 45 集），4 个 CENCDecrypt ready 会话均 tracks=2（samples 5606–7421），decrypt 整文件 range 计数与 session_end 汇总对齐；全程 0 `cenc_decrypt_failed`、0 `Error decoding`、0 `EGL_BAD`/建上下文失败、0 FATAL，logcat 无 `decryption_key` 字样，`c2.goldfish.hevc.decoder` 活跃（45 行）。TR-11.3：p0–p4 5/5 出画（mean 65.1–97.7、std 29.8–44.2、diff 37.4–46.7、chg 79.4–81.2%，thumbX 123→299 连续推进）；seek1–4（前拖到后段+回拖到开头）4/4 出画（mean 63.1–87.5、diff 41.2–48.4、chg 73.5–76.6%），回拖后已在第 45 集近开头位置继续播放；截图人眼复核画面清晰无花屏、字幕弹幕同步。证据：`build/verify/cenc/r4/`（boot/detail/p0-4/seek1-4 截图、logcat_full.log）。
