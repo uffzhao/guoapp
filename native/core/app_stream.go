@@ -46,9 +46,10 @@ type nativeStreamSession struct {
 	cencMdatOrig  int64  // 原始文件中 mdat 的起始偏移
 	cencTotalOrig int64  // 原始文件总大小
 	cencReady     bool
-	cencServes    atomic.Int64 // CENC mdat 请求计数
-	cencSamples   atomic.Int64 // 累计解密 sample 数
-	cencBytes     atomic.Int64 // 累计解密字节数
+	serveWG       sync.WaitGroup // 在途 HTTP 请求计数；session_end 汇总前等待解密计数落账
+	cencServes    atomic.Int64   // CENC mdat 请求计数
+	cencSamples   atomic.Int64   // 累计解密 sample 数
+	cencBytes     atomic.Int64   // 累计解密字节数
 	ctx           context.Context
 	cancel        context.CancelFunc
 	lastUsed      time.Time
@@ -292,15 +293,45 @@ func (stream *nativeStreamServer) nativeCancel(session *nativeStreamSession, rea
 
 func (stream *nativeStreamServer) nativeRelease(token string) {
 	stream.mu.Lock()
-	if session := stream.sessions[token]; session != nil {
-		if session.cencReady {
-			cencPlatformLog(fmt.Sprintf("session_end session=%s requests=%d samples=%d bytes=%d",
-				session.diagnosticID, session.cencServes.Load(), session.cencSamples.Load(), session.cencBytes.Load()))
-		}
+	session := stream.sessions[token]
+	ready := session != nil && session.cencReady
+	if session != nil {
 		stream.nativeCancel(session, "release")
 		delete(stream.sessions, token)
 	}
 	stream.mu.Unlock()
+	// 汇总放到锁外异步等待在途请求落账：不阻塞平台线程，并保证 session_end 不早于
+	// 最后一笔 decrypt 计数（Add 与 Wait 分别在 nativeServe/nativeRelease 的 stream.mu 临界区内串行化）。
+	if ready {
+		go session.emitCENCSessionEnd(3 * time.Second)
+	}
+}
+
+// cencSummary 等待所有在途 HTTP 请求落账后返回 CENC 解密累计计数。
+// complete=false 表示超过 wait 仍有请求未结束，返回值为 teardown 时刻快照。
+func (session *nativeStreamSession) cencSummary(wait time.Duration) (serves, samples, decrypted int64, complete bool) {
+	done := make(chan struct{})
+	go func() {
+		session.serveWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		complete = true
+	case <-time.After(wait):
+	}
+	return session.cencServes.Load(), session.cencSamples.Load(), session.cencBytes.Load(), complete
+}
+
+// emitCENCSessionEnd 输出会话汇总；在途请求迟迟不落账时标注快照语义（Issue 1）。
+func (session *nativeStreamSession) emitCENCSessionEnd(wait time.Duration) {
+	serves, samples, decrypted, complete := session.cencSummary(wait)
+	message := fmt.Sprintf("session_end session=%s requests=%d samples=%d bytes=%d",
+		session.diagnosticID, serves, samples, decrypted)
+	if !complete {
+		message += " inflight=1 snapshot=1"
+	}
+	cencPlatformLog(message)
 }
 
 func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStreamSession, asset nativeStreamAsset) string {
@@ -422,12 +453,14 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	session := stream.sessions[parts[0]]
 	if session != nil {
 		session.lastUsed = time.Now()
+		session.serveWG.Add(1) // 与 nativeRelease 的 Wait 同受 stream.mu 串行化
 	}
 	stream.mu.Unlock()
 	if session == nil {
 		http.Error(writer, "播放已结束", http.StatusGone)
 		return
 	}
+	defer session.serveWG.Done()
 	session.mu.Lock()
 	asset, found := session.assets[parts[1]]
 	session.mu.Unlock()

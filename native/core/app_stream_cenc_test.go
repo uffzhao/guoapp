@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1301,4 +1302,149 @@ func makePlainMP4NoSenc(t *testing.T, samples [][]byte) []byte {
 		running += int64(len(samples[i]))
 	}
 	return full
+}
+
+// newCENCFixtureServer 起一个返回最小 CENC MP4 的上游测试服务器。
+func newCENCFixtureServer(t *testing.T, key []byte, samples [][]byte) *httptest.Server {
+	t.Helper()
+	mp4, _ := makeMinimalMP4(t, samples, key)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "video.mp4", time.Time{}, bytes.NewReader(mp4))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// openCENCProxyTestSession 打开一个走代理解密的播放会话。
+func openCENCProxyTestSession(t *testing.T, upstream *httptest.Server, key []byte) (*nativeStreamServer, string, string) {
+	t.Helper()
+	engine, err := newNativeEngine(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := newNativeStreamServer(engine.downloader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stream.server.Close() })
+	address, token, cencProxied := stream.nativeOpen(providerMedia{URL: upstream.URL + "/video.mp4", CENCKey: key})
+	if !cencProxied {
+		t.Fatal("expected CENC proxy decryption to be active")
+	}
+	return stream, address, token
+}
+
+// TestCENCSessionSummaryWaitsForInFlightServe 回归 Issue 1：session_end 汇总必须等待
+// 在途请求把解密计数落账后再读取，不能在最后一笔 decrypt 之前打印。
+func TestCENCSessionSummaryWaitsForInFlightServe(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	upstream := newCENCFixtureServer(t, key, [][]byte{bytes.Repeat([]byte{0xAA}, 64)})
+	stream, _, token := openCENCProxyTestSession(t, upstream, key)
+	session := stream.sessions[token]
+
+	// 模拟在途请求：解密已完成但计数尚未提交。
+	session.serveWG.Add(1)
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		session.cencServes.Add(1)
+		session.cencSamples.Add(3)
+		session.cencBytes.Add(224)
+		session.serveWG.Done()
+	}()
+
+	start := time.Now()
+	serves, samples, decrypted, complete := session.cencSummary(2 * time.Second)
+	elapsed := time.Since(start)
+	if !complete {
+		t.Fatal("summary should complete once the in-flight serve settles")
+	}
+	if elapsed < 60*time.Millisecond {
+		t.Fatalf("summary returned before in-flight counters were committed after %s", elapsed)
+	}
+	if serves != 1 || samples != 3 || decrypted != 224 {
+		t.Fatalf("summary=(%d,%d,%d), want (1,3,224)", serves, samples, decrypted)
+	}
+	stream.nativeRelease(token)
+}
+
+// TestCENCSessionSummarySnapshotWhenInFlightStalls 超过等待窗口仍有在途请求时，
+// 汇总返回 teardown 时刻快照并显式标注，不无限等待平台释放。
+func TestCENCSessionSummarySnapshotWhenInFlightStalls(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	upstream := newCENCFixtureServer(t, key, [][]byte{bytes.Repeat([]byte{0xAA}, 64)})
+	stream, _, token := openCENCProxyTestSession(t, upstream, key)
+	session := stream.sessions[token]
+
+	session.serveWG.Add(1) // 在途请求在等待窗口内不落账
+	serves, samples, decrypted, complete := session.cencSummary(30 * time.Millisecond)
+	if complete {
+		t.Fatal("summary should report incomplete snapshot while a serve is in flight")
+	}
+	if serves != 0 || samples != 0 || decrypted != 0 {
+		t.Fatalf("snapshot=(%d,%d,%d), want zeros", serves, samples, decrypted)
+	}
+	// emitCENCSessionEnd 在快照分支也应正常返回（host 上日志为空操作）。
+	session.emitCENCSessionEnd(30 * time.Millisecond)
+	session.serveWG.Done()
+	stream.nativeRelease(token)
+}
+
+// TestNativeReleaseDoesNotBlockOnInFlightServe 释放会话不能同步等待在途 HTTP 请求
+// （平台线程不可阻塞）；汇总在锁外异步等待请求落账。
+func TestNativeReleaseDoesNotBlockOnInFlightServe(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	sampleBytes := [][]byte{bytes.Repeat([]byte{0xAA}, 64), bytes.Repeat([]byte{0xBB}, 128)}
+	mp4, _ := makeMinimalMP4(t, sampleBytes, key)
+
+	var requests atomic.Int32
+	blockingStarted := make(chan struct{})
+	var blockOnce sync.Once
+	proceed := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 第一次请求为 prepare 头部拉取，正常返回；第二次起为 mdat 拉取，阻塞到放行。
+		if requests.Add(1) >= 2 {
+			blockOnce.Do(func() { close(blockingStarted) })
+			<-proceed
+			return // 空 200：代理判定 mdat_short_body 返回 502
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "video.mp4", time.Time{}, bytes.NewReader(mp4))
+	}))
+	defer upstream.Close()
+
+	stream, address, token := openCENCProxyTestSession(t, upstream, key)
+
+	clientDone := make(chan struct{})
+	go func() {
+		defer close(clientDone)
+		resp, err := http.Get(address)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}()
+	select {
+	case <-blockingStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("mdat request never reached upstream")
+	}
+
+	start := time.Now()
+	stream.nativeRelease(token)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("nativeRelease blocked %s on in-flight serve", elapsed)
+	}
+	if stream.sessions[token] != nil {
+		t.Fatal("session not removed after release")
+	}
+
+	close(proceed)
+	select {
+	case <-clientDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight client request did not finish after release")
+	}
+	// clientDone 后 serveWG.Done 已执行，异步 session_end 汇总随即落账。
+	time.Sleep(100 * time.Millisecond)
 }
