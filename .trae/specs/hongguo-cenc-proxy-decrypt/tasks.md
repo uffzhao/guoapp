@@ -575,3 +575,27 @@
   - `Error decoding audio` 973 条**严格集中在单个切集窗口 03:36:43.042–03:36:46.062**（293/293/293/94，~293/s，ep91 前拖 80% 触底快速连播 ep92/93 的 teardown 风暴，077ba4 end 03:36:42.962 与 2b90ef ready 03:36:43.669 之间）；窗口后约 15 分钟、含 ep97 双向受控 seek、ep98→ep100 及重播全部代理会话零新增，0 视频错误、截图无花屏——符合 AGENTS.md reconfig 良性噪声判据。
   - TR-26.3 像素：ep91 起播 p0–p4 **5/5 出画**（mean 81.86–104.03、std 25.95–54.95、diff 18.22–50.88、chg 30.89–87.59%，thumbX 106→208→233→259→284）；前拖/回拖组 k1（thumbX 480，109.22/56.09/86.39%）→k2/k3/k4（快速连播至 ep93，thumbX 50→136→166，k3 为夜间背影 legitimately dark mean 13.17/std 23.44 过阈且人眼复核正常）全部出画；ep97 u1/u2（thumb 311→333）与受控双向 seek s1–s4 **4/4**（前拖 thumbX 495→512≈85% 烛桌林昭京特写「从八品巡检」、回拖 145→168≈15%）；ep100 末帧暂停 w0（42.61/39.78 真实帧非黑）、重播 w2/w3（thumb 402→428）、终幕卡 w4/w5（mean 15.46/std 49.38，「第一季完·第二季即将上线·敬请关注」完整，实时弹幕「不换装吗」「太棒了还有」）。人眼复核 p0/k3/u2/s1/w0/w5 人物/字幕/弹幕清晰无花屏、音画同步。ep91/ep96 的 seek 直接产生代理 mid-mdat Range decrypt（273/212 samples，偏移与 Round 10–17 同型），ep97 seek 命中整文件解密后的播放器缓冲（与 Round 8/9/14 同机制），Range 随机访问另由 Go 单测（parseCENCRange/decryptRange 100% 覆盖）持续担保。
   - 结论：HEAD c6b7049 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；spec 任务 1–26 + Issue 1 全部闭环，无遗留问题。
+
+---
+
+## [x] Task 27: Round 19 本地模拟器回归验证（全新会话复验 HEAD f626350）
+- **Priority**: high
+- **Depends On**: Task 26
+- **Description**:
+  - 全新会话对 HEAD f626350（相对 c6b7049 仅 docs 提交、零生产代码变更预期）做完整回归
+  - 复跑全部质量门禁：`gofmt -l`、`go vet`、`go test -race -count=1 ./...`、`flutter analyze`、`flutter test`（137）、Kotlin `cleanTestDebugUnitTest testDebugUnitTest`
+  - 重新编译 Go 核心 + release APK，安装到 emulator-5554（冷启动）
+  - 播放红果剧集：CENCDecrypt ready/decrypt/session_end 日志，复核 session_end 闭合同序（Issue 1 修复持续有效）；统计 fallback / cenc_decrypt_failed / Error decoding / decryption_key / EGL_BAD
+  - pixel_metrics 多帧出画 + seek（前拖/回拖）后继续出画，截图人眼复核
+- **Acceptance Criteria Addressed**: AC-4, AC-8
+- **Test Requirements**:
+  - `programmatic` TR-27.1: 全部门禁全绿
+  - `programmatic` TR-27.2: CENCDecrypt 代理会话存在且闭合（session_end 晚于最后一笔 decrypt 且计数一致，无 `inflight=1 snapshot=1`），fallback 仅网络类（无 parse/strip/variant 拒绝），0 cenc_decrypt_failed / 0 视频解码错误 / 0 decryption_key / 0 EGL_BAD
+  - `programmatic` TR-27.3: 多帧 mean/std/diff 达阈值，双向 seek 后继续出画
+- **Notes**: 已完成（2026-11-06，HEAD f626350 零代码改动，`git diff c6b7049..HEAD` 仅 progress/tasks 两个文档；重编 libduanju_core.so 15,706,832B 04:00 + release APK 32,306,141B，5 个必需 .so 齐全，install Success，冷启动 pid 20209，证据 gitignored 的 `build/verify/cenc/r24/`，持续全量抓取 `logcat_live.log` + 最终 dump `logcat_final.log` 9,498 行；审计脚本 audit.py 逐会话核对闭合）。
+  - TR-27.1 门禁全绿：`gofmt -l`/`go vet ./...` 干净；`go test -race -count=1 ./...` ok 40.15s 无 race（core）；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `cleanTestDebugUnitTest testDebugUnitTest` BUILD SUCCESSFUL，8 tests/0 failures（XML 03:59 新鲜）。
+  - TR-27.2 设备会话 04:01:11–04:16:15（约 15 分钟；详情页自动起播 ep100 → 选集格 ep91 起播 → 前拖 ~65% 触发 ep91→ep93 快速连播（ep94 被续看位置跳过，与 Round 18 同型）→ ep93 回拖 → ep95 受控双向 seek → 自动连播 ep96→ep100 → 终幕卡 → 手动重播 → BACK×2 + force-stop）：CENCDecrypt 合计 **16 ready / 22 decrypt / 16 session_end / 0 fallback**。audit.py 逐会话核对：**全部 16 个会话 req 序列/计数平衡/end 不早于末笔 decrypt 全部 OK，0 个 `inflight=1 snapshot=1`**；4 个 `requests=0` 为下一集 preload（58c2d0/890bb3/78b869/ef2d1e）。代表会话：2fa32a（详情页自动 ep100，9440）3/28,320/17,311,530；9f2836（ep91，6565）3/19,695/16,899,033；680d22（ep92）2/11,140/9,034,698；616638（ep93）3（**用户 seek 跨切集 mid-mdat `3488102-3658208/273 samples`** req1+req3 各一 + req2 全量）/6,299/3,911,026；3e0694（ep95，8242）1/8,242/3,428,594；bd447f（ep96）2（**mid-mdat `4020897-4100886/212 samples`**+全量）/7,762/4,066,673；b20397（ep97）1/7,947/4,063,173；2f4cee（ep98）2/7,024/3,099,809；34140d（ep99，total=6,492,535 历史截断易发文件）prepare 一次 ready、1/9,910/6,263,569；ep100 链 a42db4/62a98e 各 1/9,440/5,770,510；重播 0d603b 2/17,386/10,740,778（BACK 释放后闭合）。
+  - **本轮网络全程干净**：0 `cenc_decrypt_failed`、0 CENC fallback（全日志 10 处 "fallback" 字样均为系统 pid 668 RoleController/WindowManager 启动噪声）、0 `head_read:deadline`/`upstream_deadline`/`head_status`/`head_short_body`；0 parse/strip/variant 拒绝（`moov_or_mdat` 0）；全程 0 `Error decoding video`、0 `decryption_key`/demuxer-lavf-o、0 `EGL_BAD`/`Could not create EGL`/`Failed initializing any suitable GPU`、0 FATAL/SIGABRT/panic/`vo=gpu-next`；`c2.goldfish.hevc.decoder` 279 行活跃；BAD_INDEX 135 / discarded 98 为已知 reconfig 良性噪声。
+  - `Error decoding audio` 1233 条**严格集中在单个切集窗口 04:02:57–04:03:01**（293/293/293/293/61，~246–293/s，ep91 前拖触底快速连播 ep92/93 的 teardown 风暴）；窗口后约 13 分钟、含 ep95 双向受控 seek、ep96→ep100、终幕卡与重播全部代理会话零新增，0 视频错误、截图无花屏——符合 AGENTS.md reconfig 良性噪声判据。
+  - TR-27.3 像素：ep91 起播 p0–p4 **5/5 出画**（mean 63.68–92.80、std 45.72–55.46、diff 26.49–69.21、chg 49.94–90.95%，thumbX 96→277→302→328→354）；前拖 k1 落 ep93 战术装具近景「诊金药钱都已有人付过了」（40.90/51.19/48.91/81.74%），回拖 k2 落 ep95 烛桌绿衫女（35.06/29.05/42.84/74.48%）；ep95 受控双向 seek s1（~80% 男主近景「我明白了」，33.63/32.94/33.83/69.71%，thumb 426）→s2（~15% 回到烛桌同场景，34.96/29.16/33.76/69.53%，thumb 175）**2/2**；ep100 u1 茶桌血迹场景（52.85/45.04/42.69/76.76%）；终幕卡 w1「第一季完·第二季即将上线·敬请关注」完整（mean 15.46/std 49.38/diff 53.40/chg 88.71%，实时弹幕「不换装吗」「[捂脸]看完一季，还有…太棒了还有」）；重播 w2/w3（65.35→52.89，thumb 51→154 推进）。人眼复核 p0/k1/k2/s1/s2/u1/w1 人物/字幕/弹幕清晰无花屏、音画同步。ep93/ep96 的 seek 直接产生代理 mid-mdat Range decrypt（273/212 samples，偏移与 Round 10–18 完全同型），ep95 集内 seek 命中 req1 整文件解密后的播放器缓冲（与 Round 8/9/14 同机制），Range 随机访问另由 Go 单测（parseCENCRange/decryptRange 100% 覆盖）持续担保。
+  - 结论：HEAD f626350 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；spec 任务 1–27 + Issue 1 全部闭环，无遗留问题。
