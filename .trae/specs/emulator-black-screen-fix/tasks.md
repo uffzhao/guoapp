@@ -46,7 +46,8 @@
 
 ---
 
-## [ ] Task 3: 落地零代码环境方案（若实验证明足够）
+## [x] Task 3: 落地零代码环境方案（若实验证明足够）
+- **完成于**: Round 4（2026-11-05）。按描述的否定分支关闭：Task 2 矩阵（`build/verify/bsf/matrix.md`）证明 4 种 `-gpu` 模式（auto/host/angle_indirect/swiftshader_indirect）在默认 `hwdec=auto-safe` 下**零出画**（视频区 mean/std/diff 全 0），且每组 libmpv GLES2 EGL context 创建失败（见 Issue 1）。TR-3.1 不适用（无出画组合，无法固化启动命令）；TR-3.2 以否定形式满足——AGENTS.md「模拟器视频黑屏排查」已明确记录「换 GPU 模式无效（auto≡host、angle≡swiftshader）」，避免后续开发者重复尝试。零代码环境方向的剩余候选转为 Issue 1 spike（Task 9：应用内既有兼容渲染开关，非新代码）。
 - **Priority**: high
 - **Depends On**: Task 2
 - **Description**:
@@ -140,6 +141,23 @@
   - `programmatic` TR-8.2: 代码中无遗留的临时 mpv 诊断级别/硬编码实验参数
   - `human-judgment` TR-8.3: AGENTS.md 根因/启动/回退/验证四要素齐全且可独立照做
 - **Notes**: 严格遵守“仅在用户要求时提交 git”。
+
+---
+
+## [/] Task 9: Spike — 兼容渲染开关（Skia / --enable-impeller=false）能否让模拟器出画
+- **Priority**: high
+- **Depends On**: Task 2
+- **Description**:
+  - Issue 1 的头号候选方向：应用已存在「兼容渲染模式」开关（SharedPreferences `duanju_rendering` → `getFlutterShellArgs()` 注入 `--enable-impeller=false` 并重启，见 MainActivity.kt L112-L134 与设置页 `_RenderingTile`）。本 spike 在**不改源码、默认 hwdec（auto-safe）**下，仅翻转该开关，验证 libmpv 在 media_kit_video Surface 上能否建成 EGL context 并出画。
+  - 步骤：冷启动本机模拟器（默认 `-gpu auto`）→ 安装 Round 3 还原后的非插桩 release 构建 → 记录 Impeller 基线（快速复现黑屏）→ 设置页开启兼容渲染、确认重启 → 校验引擎实际渲染器（logcat/启动日志确认为 Skia）→ 播放同一剧集 ≥12 秒，采集截图序列、像素指标（`pixel_metrics.py`）、全量 logcat（GFXSTREAM EGL_BAD_ATTRIBUTE 计数、mpv VO/EGL 信号、解码器、FATAL）。
+  - 判定：视频区 mean≥12、std≥12、frame_diff≥4（AC-2 口径）且人眼复核为真实画面 = spike 成功；否则保持黑屏 = 该方向排除，Issue 1 转候选②（mpv gpu-context/gpu-next，需插桩构建）。
+  - 证据归档 `build/verify/bsf/spike_skia/`；spike 只产出结论，不在本轮落地默认值门控（那是 Task 4/5 重塑后的后续任务）。
+- **Acceptance Criteria Addressed**: AC-1（根因进一步收敛），为 AC-2/FR-4 的方案选型提供实证
+- **Test Requirements**:
+  - `programmatic` TR-9.1: 开关后有客观证据表明引擎实际运行在 Skia（非仅偏好已保存）
+  - `programmatic` TR-9.2: Skia 条件下像素指标与 logcat 同口径采集，并与 Impeller 基线（matrix/auto_optimized）对照
+  - `human-judgment` TR-9.3: 代表帧人眼复核，结论（出画/仍黑屏）写入 tasks.md 与 progress.md
+- **Notes**: 不插桩、不重构建（复用 Round 3 重装的非插桩 APK）；若 mpv error 级日志不足以确认 EGL 成功与否，以像素指标 + GFXSTREAM 计数为准，verbose 日志留待候选②。
 
 ---
 
