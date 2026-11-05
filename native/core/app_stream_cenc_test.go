@@ -10,10 +10,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -247,6 +249,719 @@ func TestNativeCENCProxyDecryptsRealAudioVideo(t *testing.T) {
 	if output, err := decode.CombinedOutput(); err != nil {
 		t.Fatalf("decode proxied CENC MP4 without key: %v\n%s", err, output)
 	}
+}
+
+// TestNativeCENCProxyRangeSemantics 验证 RFC 7233 Range 语义：
+// 后缀范围 bytes=-N、开区间 bytes=N-、畸形头（按全量 200）、不可满足范围（416）。
+func TestNativeCENCProxyRangeSemantics(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	samples := [][]byte{
+		bytes.Repeat([]byte{0xAA}, 64),
+		bytes.Repeat([]byte{0xBB}, 128),
+		bytes.Repeat([]byte{0xCC}, 32),
+	}
+	mp4, _ := makeMinimalMP4(t, samples, key)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 宽容上游：忽略含非法字符的畸形 Range，按全量 200 返回（模拟不严格校验 Range 的 CDN）
+		if rh := r.Header.Get("Range"); strings.HasPrefix(rh, "bytes=") {
+			leftover := strings.TrimFunc(strings.TrimPrefix(rh, "bytes="), func(c rune) bool {
+				return (c >= '0' && c <= '9') || c == '-' || c == ',' || c == ' '
+			})
+			if leftover != "" {
+				r.Header.Del("Range")
+			}
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "video.mp4", time.Time{}, bytes.NewReader(mp4))
+	}))
+	defer upstream.Close()
+
+	engine, err := newNativeEngine(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := newNativeStreamServer(engine.downloader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.server.Close()
+
+	address, token, cencProxied := stream.nativeOpen(providerMedia{URL: upstream.URL + "/video.mp4", CENCKey: key})
+	defer stream.nativeRelease(token)
+	if !cencProxied {
+		t.Fatal("expected CENC proxy decryption to be active")
+	}
+
+	fullResp, err := http.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, _ := io.ReadAll(fullResp.Body)
+	fullResp.Body.Close()
+	if fullResp.StatusCode != http.StatusOK {
+		t.Fatalf("full GET: expected 200, got %d", fullResp.StatusCode)
+	}
+	total := len(full)
+
+	doRange := func(t *testing.T, rangeHeader string) (*http.Response, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, address, nil)
+		req.Header.Set("Range", rangeHeader)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, body
+	}
+
+	// bytes=-N：末尾 N 字节
+	resp, body := doRange(t, "bytes=-50")
+	if resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("suffix range: expected 206, got %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Range"); got != fmt.Sprintf("bytes %d-%d/%d", total-50, total-1, total) {
+		t.Fatalf("suffix range Content-Range=%q", got)
+	}
+	if !bytes.Equal(body, full[total-50:]) {
+		t.Fatalf("suffix range body mismatch: got %d bytes", len(body))
+	}
+
+	// bytes=N-：从 N 到末尾
+	resp, body = doRange(t, "bytes=10-")
+	if resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("open-ended range: expected 206, got %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Range"); got != fmt.Sprintf("bytes 10-%d/%d", total-1, total) {
+		t.Fatalf("open-ended Content-Range=%q", got)
+	}
+	if !bytes.Equal(body, full[10:]) {
+		t.Fatalf("open-ended range body mismatch: got %d bytes want %d", len(body), total-10)
+	}
+
+	// 多区间取首个：bytes=10-19,... 等价 bytes=10-19
+	resp, body = doRange(t, "bytes=10-19,100-109")
+	if resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("multi range: expected 206, got %d", resp.StatusCode)
+	}
+	if !bytes.Equal(body, full[10:20]) {
+		t.Fatalf("multi range body mismatch: got %d bytes", len(body))
+	}
+
+	// 畸形 Range：两端都不可解析，按全量 200 处理
+	resp, body = doRange(t, "bytes=abc-def")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("malformed range: expected 200, got %d", resp.StatusCode)
+	}
+	if !bytes.Equal(body, full) {
+		t.Fatalf("malformed range should return full body: got %d want %d", len(body), total)
+	}
+
+	// 区间末点落在 sample 中部：解密整个 sample 后只回请求区间（验证 ovEnd 钳制与拼接）
+	mdatPayload := 64 + 128 + 32
+	headerLen := total - mdatPayload
+	resp, body = doRange(t, fmt.Sprintf("bytes=%d-%d", headerLen, headerLen+100))
+	if resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("mid-sample range: expected 206, got %d", resp.StatusCode)
+	}
+	if !bytes.Equal(body, full[headerLen:headerLen+101]) {
+		t.Fatalf("mid-sample range body mismatch: got %d bytes want 101", len(body))
+	}
+
+	// 越界 Range：416
+	resp, _ = doRange(t, fmt.Sprintf("bytes=%d-", total))
+	if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("unsatisfiable range: expected 416, got %d", resp.StatusCode)
+	}
+
+	// HEAD：只回响应头不拉取 mdat
+	headReq, _ := http.NewRequest(http.MethodHead, address, nil)
+	headResp, err := http.DefaultClient.Do(headReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headBody, _ := io.ReadAll(headResp.Body)
+	headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK || len(headBody) != 0 {
+		t.Fatalf("HEAD: status=%d body=%d bytes", headResp.StatusCode, len(headBody))
+	}
+	if cl := headResp.ContentLength; cl != int64(total) {
+		t.Fatalf("HEAD Content-Length=%d want %d", cl, total)
+	}
+}
+
+// TestNativeCENCProxyMdatUpstreamFailure 验证 mdat 按需拉取失败时不得输出零填充 206：
+// 上游 403、短响应体、连接失败都必须返回 502 并产生 cenc_decrypt_failed 诊断。
+func TestNativeCENCProxyMdatUpstreamFailure(t *testing.T) {
+	// mdat 子请求的 Range 起点在 mdat 偏移（>0）；prepare 探测为 bytes=0-33554431，
+	// 客户端无 Range 探测请求没有 Range 头。仅对 mdat 子请求注入失败。
+	isMdatFetch := func(r *http.Request) bool {
+		rh := r.Header.Get("Range")
+		return rh != "" && !strings.HasPrefix(rh, "bytes=0-")
+	}
+	cases := []struct {
+		name   string
+		serve  func(t *testing.T, w http.ResponseWriter, r *http.Request)
+		reason string
+	}{
+		{
+			name: "upstream_403",
+			serve: func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+				if isMdatFetch(r) {
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+				w.Header().Set("Content-Type", "video/mp4")
+				http.ServeContent(w, r, "video.mp4", time.Time{}, bytes.NewReader(cencMdatFailureFixture(t)))
+			},
+			reason: "mdat_upstream_status",
+		},
+		{
+			name: "short_body",
+			serve: func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+				if isMdatFetch(r) {
+					w.Header().Set("Content-Type", "video/mp4")
+					w.Header().Set("Content-Range", "bytes 0-9/9999")
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write(bytes.Repeat([]byte{0x01}, 10))
+					return
+				}
+				w.Header().Set("Content-Type", "video/mp4")
+				http.ServeContent(w, r, "video.mp4", time.Time{}, bytes.NewReader(cencMdatFailureFixture(t)))
+			},
+			reason: "mdat_short_body",
+		},
+		{
+			name: "request_error",
+			serve: func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+				if isMdatFetch(r) {
+					// 劫持连接后直接关闭，制造请求失败
+					hj, ok := w.(http.Hijacker)
+					if !ok {
+						t.Fatalf("ResponseWriter does not support hijacking")
+					}
+					conn, _, _ := hj.Hijack()
+					_ = conn.Close()
+					return
+				}
+				w.Header().Set("Content-Type", "video/mp4")
+				http.ServeContent(w, r, "video.mp4", time.Time{}, bytes.NewReader(cencMdatFailureFixture(t)))
+			},
+			reason: "mdat_fetch",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				tc.serve(t, w, r)
+			}))
+			defer upstream.Close()
+
+			engine, err := newNativeEngine(t.TempDir(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := newNativeStreamServer(engine.downloader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.server.Close()
+
+			key := []byte("0123456789abcdef")
+			address, token, cencProxied := stream.nativeOpen(providerMedia{URL: upstream.URL + "/video.mp4", CENCKey: key})
+			defer stream.nativeRelease(token)
+			if !cencProxied {
+				t.Fatal("expected CENC proxy decryption to be active")
+			}
+
+			resp, err := http.Get(address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusBadGateway {
+				t.Fatalf("expected 502 on mdat failure, got %d (body=%d bytes)", resp.StatusCode, len(body))
+			}
+			_, text := streamDiagnosticEvents(t, stream)
+			if !strings.Contains(text, "stream.cenc_decrypt_failed") || !strings.Contains(text, tc.reason) {
+				t.Fatalf("missing cenc_decrypt_failed/%s diagnostic: %q", tc.reason, text)
+			}
+		})
+	}
+}
+
+// TestNativeCENCProxyMdatFetchBranches 覆盖 mdat 拉取的剩余分支：
+// 无重叠 sample、请求构造失败、响应体读取中断、解密失败、上游忽略 Range 返回 200（含短体）。
+func TestNativeCENCProxyMdatFetchBranches(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	normalMP4, plainMDAT := makeMinimalMP4(t, [][]byte{
+		bytes.Repeat([]byte{0xAA}, 64),
+		bytes.Repeat([]byte{0xBB}, 128),
+	}, key)
+
+	// paddedMP4：mdat 末尾追加 16 字节非 sample 空隙（真实文件可能有尾部填充）
+	paddedMP4 := func() []byte {
+		b := append([]byte(nil), normalMP4...)
+		mb, ok := findBox(b, "mdat")
+		if !ok {
+			t.Fatal("mdat missing")
+		}
+		binary.BigEndian.PutUint32(b[mb.offset:mb.offset+4], uint32(mb.size+16))
+		return append(b, make([]byte, 16)...)
+	}()
+
+	// mdat 子请求的 Range 起点在 mdat 偏移（>0），prepare 探测为 bytes=0- 前缀
+	isMdatFetch := func(r *http.Request) bool {
+		rh := r.Header.Get("Range")
+		return rh != "" && !strings.HasPrefix(rh, "bytes=0-")
+	}
+	serveFixture := func(w http.ResponseWriter, r *http.Request, mp4 []byte) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "video.mp4", time.Time{}, bytes.NewReader(mp4))
+	}
+
+	cases := []struct {
+		name       string
+		cencKey    []byte
+		fixture    []byte
+		mdatHandle func(t *testing.T, w http.ResponseWriter, r *http.Request)
+		request    func(address string) (*http.Response, []byte)
+		wantStatus int
+		wantReason string
+		verify     func(t *testing.T, body []byte)
+	}{
+		{
+			name:    "no_sample_in_tail_padding",
+			cencKey: key,
+			fixture: paddedMP4,
+			mdatHandle: func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+				serveFixture(w, r, paddedMP4)
+			},
+			request: func(address string) (*http.Response, []byte) {
+				req, _ := http.NewRequest(http.MethodGet, address, nil)
+				req.Header.Set("Range", "bytes=-8") // 末尾 8 字节全部落在 sample 表之外的填充区
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				return resp, body
+			},
+			wantStatus: http.StatusBadGateway,
+			wantReason: "mdat_no_sample",
+		},
+		{
+			name:    "invalid_asset_address_rejected",
+			cencKey: key,
+			fixture: normalMP4,
+			mdatHandle: func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+				serveFixture(w, r, normalMP4)
+			},
+			request:    nil, // 该用例白盒改写 session asset，见下方特殊处理
+			wantStatus: http.StatusBadGateway,
+			wantReason: "", // 地址守卫在透传探测阶段拦截，不产生 CENC 诊断
+		},
+		{
+			name:    "upstream_body_read_error",
+			cencKey: key,
+			fixture: normalMP4,
+			mdatHandle: func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					t.Fatalf("ResponseWriter does not support hijacking")
+				}
+				conn, _, _ := hj.Hijack()
+				defer conn.Close()
+				// 声明 9999 字节只写 10 字节即断连：ReadAll 必须报错而不是当短体静默
+				_, _ = conn.Write([]byte("HTTP/1.1 206 Partial Content\r\n" +
+					"Content-Type: video/mp4\r\nContent-Length: 9999\r\n" +
+					"Content-Range: bytes 0-9998/9999\r\n\r\n0123456789"))
+			},
+			request: func(address string) (*http.Response, []byte) {
+				resp, err := http.Get(address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				return resp, body
+			},
+			wantStatus: http.StatusBadGateway,
+			wantReason: "mdat_read",
+		},
+		{
+			name:    "decrypt_with_bad_key",
+			cencKey: []byte("short"),
+			fixture: normalMP4,
+			mdatHandle: func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+				serveFixture(w, r, normalMP4)
+			},
+			request: func(address string) (*http.Response, []byte) {
+				resp, err := http.Get(address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				return resp, body
+			},
+			wantStatus: http.StatusBadGateway,
+			wantReason: "mdat_decrypt",
+		},
+		{
+			name:    "upstream_200_full_body_sliced",
+			cencKey: key,
+			fixture: normalMP4,
+			mdatHandle: func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+				// 忽略 Range，按 200 全量返回：代理须自行裁出请求区间
+				w.Header().Set("Content-Type", "video/mp4")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(normalMP4)
+			},
+			request: func(address string) (*http.Response, []byte) {
+				resp, err := http.Get(address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				return resp, body
+			},
+			wantStatus: http.StatusOK,
+			verify: func(t *testing.T, body []byte) {
+				if !bytes.HasSuffix(body, plainMDAT) {
+					t.Fatalf("200 upstream: decrypted mdat suffix mismatch (body=%d plain=%d)", len(body), len(plainMDAT))
+				}
+			},
+		},
+		{
+			name:    "upstream_200_short_body",
+			cencKey: key,
+			fixture: normalMP4,
+			mdatHandle: func(t *testing.T, w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "video/mp4")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(normalMP4[:50]) // 短于 mdat 请求区间终点
+			},
+			request: func(address string) (*http.Response, []byte) {
+				resp, err := http.Get(address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				return resp, body
+			},
+			wantStatus: http.StatusBadGateway,
+			wantReason: "mdat_short_body",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if isMdatFetch(r) {
+					tc.mdatHandle(t, w, r)
+					return
+				}
+				serveFixture(w, r, tc.fixture)
+			}))
+			defer upstream.Close()
+
+			engine, err := newNativeEngine(t.TempDir(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := newNativeStreamServer(engine.downloader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.server.Close()
+
+			address, token, cencProxied := stream.nativeOpen(providerMedia{URL: upstream.URL + "/video.mp4", CENCKey: tc.cencKey})
+			defer stream.nativeRelease(token)
+			if !cencProxied {
+				t.Fatal("expected CENC proxy decryption to be active")
+			}
+
+			if tc.name == "invalid_asset_address_rejected" {
+				// 白盒注入：会话内 asset 地址被篡改为非法 URL，透传探测的请求构造
+				// 必须返回 502（而非 panic），且不进入 CENC 解密分支。
+				u, perr := url.Parse(address)
+				if perr != nil {
+					t.Fatal(perr)
+				}
+				parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+				stream.mu.Lock()
+				sess := stream.sessions[parts[0]]
+				stream.mu.Unlock()
+				sess.mu.Lock()
+				asset := sess.assets[parts[1]]
+				asset.address = "://missing-scheme"
+				sess.assets[parts[1]] = asset
+				sess.mu.Unlock()
+			}
+
+			var resp *http.Response
+			var body []byte
+			if tc.request != nil {
+				resp, body = tc.request(address)
+			} else {
+				resp2, gerr := http.Get(address)
+				if gerr != nil {
+					t.Fatal(gerr)
+				}
+				body, _ = io.ReadAll(resp2.Body)
+				resp2.Body.Close()
+				resp = resp2
+			}
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("status=%d want %d (body=%d bytes)", resp.StatusCode, tc.wantStatus, len(body))
+			}
+			if tc.wantReason != "" {
+				_, text := streamDiagnosticEvents(t, stream)
+				if !strings.Contains(text, "stream.cenc_decrypt_failed") || !strings.Contains(text, tc.wantReason) {
+					t.Fatalf("missing cenc_decrypt_failed/%s diagnostic: %q", tc.wantReason, text)
+				}
+			}
+			if tc.verify != nil {
+				tc.verify(t, body)
+			}
+		})
+	}
+}
+
+// TestParseContentRangeSpan 覆盖 Content-Range 区间解析的全部分支。
+func TestParseContentRangeSpan(t *testing.T) {
+	cases := []struct {
+		name   string
+		cr     string
+		start  int64
+		end    int64
+		wantOK bool
+	}{
+		{name: "normal", cr: "bytes 0-4161613/4161614", start: 0, end: 4161613, wantOK: true},
+		{name: "offset", cr: "bytes 100-199/1000", start: 100, end: 199, wantOK: true},
+		{name: "empty", cr: "", wantOK: false},
+		{name: "wrong_unit", cr: "items 0-9/10", wantOK: false},
+		{name: "no_dash", cr: "bytes abc/10", wantOK: false},
+		{name: "bad_start", cr: "bytes x-9/10", wantOK: false},
+		{name: "bad_end", cr: "bytes 0-x/10", wantOK: false},
+		{name: "end_before_start", cr: "bytes 9-3/10", wantOK: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, e, ok := parseContentRangeSpan(tc.cr)
+			if ok != tc.wantOK {
+				t.Fatalf("ok=%v want %v (cr=%q)", ok, tc.wantOK, tc.cr)
+			}
+			if ok && (s != tc.start || e != tc.end) {
+				t.Fatalf("span=%d-%d want %d-%d (cr=%q)", s, e, tc.start, tc.end, tc.cr)
+			}
+		})
+	}
+}
+
+// TestNativeCENCHeadFetchRobustness 验证 prepare 头部拉取的完整性校验、有限重试与明确归因：
+// 传输中途断连/短体重试后成功；持续失败/非 2xx 必须回退且诊断 reason 可区分。
+func TestNativeCENCHeadFetchRobustness(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	mp4, _ := makeMinimalMP4(t, [][]byte{
+		bytes.Repeat([]byte{0xAA}, 64),
+		bytes.Repeat([]byte{0xBB}, 128),
+	}, key)
+	full := len(mp4)
+
+	// writeRaw 劫持连接写裸 HTTP 响应，可精确控制 Content-Length/Content-Range/body 截断。
+	writeRaw := func(t *testing.T, w http.ResponseWriter, statusLine, headers, body []byte) {
+		t.Helper()
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Fatal("ResponseWriter does not support hijacking")
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_, _ = conn.Write(statusLine)
+		_, _ = conn.Write(headers)
+		_, _ = conn.Write([]byte("\r\n"))
+		_, _ = conn.Write(body)
+	}
+	serveFull := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "video.mp4", time.Time{}, bytes.NewReader(mp4))
+	}
+
+	cases := []struct {
+		name        string
+		handle      func(t *testing.T, w http.ResponseWriter, r *http.Request, attempt int)
+		urlOverride string // 非空时用该地址替代上游 URL（如构造非法地址）
+		wantProxy   bool
+		wantReason  string
+	}{
+		{
+			name: "truncated_body_retried_until_complete",
+			handle: func(t *testing.T, w http.ResponseWriter, r *http.Request, attempt int) {
+				if attempt < 2 {
+					writeRaw(t, w,
+						[]byte("HTTP/1.1 206 Partial Content\r\n"),
+						[]byte(fmt.Sprintf("Content-Type: video/mp4\r\nContent-Length: %d\r\nContent-Range: bytes 0-%d/%d\r\n", full, full-1, full)),
+						mp4[:full/2])
+					return
+				}
+				serveFull(w, r)
+			},
+			wantProxy: true,
+		},
+		{
+			name: "transport_error_retried_until_complete",
+			handle: func(t *testing.T, w http.ResponseWriter, r *http.Request, attempt int) {
+				if attempt == 0 {
+					hj, ok := w.(http.Hijacker)
+					if !ok {
+						t.Fatal("hijack unsupported")
+					}
+					conn, _, _ := hj.Hijack()
+					_ = conn.Close()
+					return
+				}
+				serveFull(w, r)
+			},
+			wantProxy: true,
+		},
+		{
+			name: "content_range_span_accepted_without_content_length",
+			handle: func(t *testing.T, w http.ResponseWriter, r *http.Request, attempt int) {
+				// 无 Content-Length、以连接关闭定界，长度由 Content-Range 跨度校验
+				writeRaw(t, w,
+					[]byte("HTTP/1.1 206 Partial Content\r\n"),
+					[]byte(fmt.Sprintf("Content-Type: video/mp4\r\nContent-Range: bytes 0-%d/%d\r\n", full-1, full)),
+					mp4)
+			},
+			wantProxy: true,
+		},
+		{
+			name: "always_truncated_read_error_falls_back",
+			handle: func(t *testing.T, w http.ResponseWriter, r *http.Request, attempt int) {
+				writeRaw(t, w,
+					[]byte("HTTP/1.1 206 Partial Content\r\n"),
+					[]byte(fmt.Sprintf("Content-Type: video/mp4\r\nContent-Length: %d\r\nContent-Range: bytes 0-%d/%d\r\n", full, full-1, full)),
+					mp4[:full/2])
+			},
+			wantProxy:  false,
+			wantReason: "head_read",
+		},
+		{
+			name: "short_body_with_close_delimiting_falls_back",
+			handle: func(t *testing.T, w http.ResponseWriter, r *http.Request, attempt int) {
+				// 无 Content-Length：客户端读到 EOF 无读错误，但 Content-Range 声明更短 → head_short_body
+				writeRaw(t, w,
+					[]byte("HTTP/1.1 206 Partial Content\r\n"),
+					[]byte(fmt.Sprintf("Content-Type: video/mp4\r\nContent-Range: bytes 0-%d/%d\r\n", full-1, full)),
+					mp4[:full/2])
+			},
+			wantProxy:  false,
+			wantReason: "head_short_body",
+		},
+		{
+			name: "upstream_403_falls_back_with_status_reason",
+			handle: func(t *testing.T, w http.ResponseWriter, r *http.Request, attempt int) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+			},
+			wantProxy:  false,
+			wantReason: "head_status=403",
+		},
+		{
+			name: "status_200_without_content_range_uses_content_length",
+			handle: func(t *testing.T, w http.ResponseWriter, r *http.Request, attempt int) {
+				// 上游忽略 Range：200 全量、无 Content-Range，总大小须回退用 Content-Length
+				writeRaw(t, w,
+					[]byte("HTTP/1.1 200 OK\r\n"),
+					[]byte(fmt.Sprintf("Content-Type: video/mp4\r\nContent-Length: %d\r\n", full)),
+					mp4)
+			},
+			wantProxy: true,
+		},
+		{
+			name: "mdat_beyond_head_falls_back",
+			handle: func(t *testing.T, w http.ResponseWriter, r *http.Request, attempt int) {
+				// 完整读到的头部只含 ftyp+moov，mdat 在声明体之后：不可支持的变体
+				mb, ok := findBox(mp4, "mdat")
+				if !ok {
+					t.Fatal("mdat missing in fixture")
+				}
+				head := mp4[:mb.offset]
+				writeRaw(t, w,
+					[]byte("HTTP/1.1 200 OK\r\n"),
+					[]byte(fmt.Sprintf("Content-Type: video/mp4\r\nContent-Length: %d\r\n", len(head))),
+					head)
+			},
+			wantProxy:  false,
+			wantReason: "moov_or_mdat_out_of_head",
+		},
+		{
+			name:        "invalid_media_url_falls_back_new_request",
+			handle:      func(t *testing.T, w http.ResponseWriter, r *http.Request, attempt int) {},
+			urlOverride: "://missing-scheme",
+			wantProxy:   false,
+			wantReason:  "new_request",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int64
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				tc.handle(t, w, r, int(attempts.Add(1)-1))
+			}))
+			defer upstream.Close()
+
+			engine, err := newNativeEngine(t.TempDir(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := newNativeStreamServer(engine.downloader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.server.Close()
+
+			mediaURL := upstream.URL + "/video.mp4"
+			if tc.urlOverride != "" {
+				mediaURL = tc.urlOverride
+			}
+			_, token, cencProxied := stream.nativeOpen(providerMedia{URL: mediaURL, CENCKey: key})
+			defer stream.nativeRelease(token)
+			if cencProxied != tc.wantProxy {
+				t.Fatalf("cencProxied=%v want %v (attempts=%d)", cencProxied, tc.wantProxy, attempts.Load())
+			}
+			if !tc.wantProxy {
+				_, text := streamDiagnosticEvents(t, stream)
+				if !strings.Contains(text, "stream.cenc_fallback") || !strings.Contains(text, tc.wantReason) {
+					t.Fatalf("missing cenc_fallback/%s diagnostic: %q", tc.wantReason, text)
+				}
+			}
+		})
+	}
+}
+
+// cencMdatFailureFixture 构造 prepare 阶段可成功解析的 CENC MP4。
+func cencMdatFailureFixture(t *testing.T) []byte {
+	t.Helper()
+	key := []byte("0123456789abcdef")
+	samples := [][]byte{
+		bytes.Repeat([]byte{0xAA}, 64),
+		bytes.Repeat([]byte{0xBB}, 128),
+	}
+	mp4, _ := makeMinimalMP4(t, samples, key)
+	return mp4
 }
 
 // cencFixtureNode 仅供测试使用的可变 MP4 box 树节点。

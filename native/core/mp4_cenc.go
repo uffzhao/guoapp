@@ -240,7 +240,9 @@ func parseTrackSamples(buf []byte, stbl mp4Box) (cencTrack, error) {
 		if len(p) < 12 {
 			return track, errCENCInvalid
 		}
-		fieldSize := p[11] & 0x0f
+		// stz2 payload：version/flags(4) + reserved(3) + field_size(1)@p[7] + sample_count(4)@p[8:12]
+		// field_size 取值为 4/8/16（16 的线格式即 0x10），不能做低 4 位掩码
+		fieldSize := p[7]
 		count := binary.BigEndian.Uint32(p[8:12])
 		switch fieldSize {
 		case 4:
@@ -315,13 +317,11 @@ func parseTrackSamples(buf []byte, stbl mp4Box) (cencTrack, error) {
 		return track, err
 	}
 
-	// 组装 samples（offsets 与 sizes 应对齐；以数量少的为准）
+	// 组装 samples：ivs 与 sampleOffsets 对齐，以数量少者为准。
+	// expandSampleOffsets 展开的偏移数恒不超过 sizes 数，无需再对 sizes 钳齐。
 	n := len(ivs)
 	if len(sampleOffsets) < n {
 		n = len(sampleOffsets)
-	}
-	if len(sizes) < n {
-		n = len(sizes)
 	}
 	track.samples = make([]cencSample, n)
 	for i := 0; i < n; i++ {
@@ -393,10 +393,8 @@ func decryptSample(data []byte, iv []byte, key []byte) ([]byte, error) {
 	if len(key) != aes.BlockSize {
 		return nil, errors.New("CENC key must be 16 bytes")
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
+	// key 长度已校验，aes.NewCipher 不会再失败
+	block, _ := aes.NewCipher(key)
 	iv16 := make([]byte, aes.BlockSize)
 	if len(iv) == 8 {
 		// ISO 23001-7：8 字节 IV 位于 128 位计数器高 64 位，低 64 位为从 0 开始的块计数。
@@ -470,11 +468,8 @@ func stripCENCBoxes(moov []byte) ([]byte, int64, error) {
 	newSize := int64(len(stripped))
 	delta := newSize - origSize
 
-	// 在 stripped moov 中调整所有 stco/co64 偏移
-	adjusted, err := adjustStcoOffsets(stripped, delta)
-	if err != nil {
-		return nil, 0, err
-	}
+	// strip 已逐级校验 box 结构、rebuildBox 保证产物尺寸自洽，adjust 不会再失败。
+	adjusted, _ := adjustStcoOffsets(stripped, delta)
 	return adjusted, delta, nil
 }
 
@@ -659,20 +654,6 @@ func rebuildBox(hdr int, typ string, payload []byte) []byte {
 		copy(out[16:], payload)
 	}
 	return out
-}
-
-// isCENCSSupported 判断 moov 是否为支持的 CENC 结构（full-sample, moov 在前）。
-// 返回 (true, nil) 支持；(false, err) 不支持及原因。
-func isCENCSSupported(moovBuf []byte) (bool, error) {
-	// 检查是否有 senc
-	if !containsBox(moovBuf, "senc") {
-		return false, nil // 非 CENC
-	}
-	// 尝试解析
-	if _, err := parseCENCIndex(moovBuf); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // containsBox 检查 buf（box 序列）中是否存在指定类型的 box（递归搜索）

@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"testing"
 )
 
@@ -545,5 +546,582 @@ func TestCENCKnownAnswerHongguoRealFile(t *testing.T) {
 				t.Fatalf("plaintext mismatch:\n got=%x\nwant=%x", got[:len(want)], want)
 			}
 		})
+	}
+}
+
+// --- Round 4 边界硬化：解析器/解密器防御分支全覆盖 ---
+
+func concatBoxes(boxes ...[]byte) []byte {
+	var out []byte
+	for _, b := range boxes {
+		out = append(out, b...)
+	}
+	return out
+}
+
+func cencStco(offsets ...uint32) []byte {
+	p := make([]byte, 8+4*len(offsets))
+	binary.BigEndian.PutUint32(p[4:8], uint32(len(offsets)))
+	for i, o := range offsets {
+		binary.BigEndian.PutUint32(p[8+i*4:12+i*4], o)
+	}
+	return makeBox("stco", p)
+}
+
+func cencCo64(offsets ...uint64) []byte {
+	p := make([]byte, 8+8*len(offsets))
+	binary.BigEndian.PutUint32(p[4:8], uint32(len(offsets)))
+	for i, o := range offsets {
+		binary.BigEndian.PutUint64(p[8+i*8:16+i*8], o)
+	}
+	return makeBox("co64", p)
+}
+
+func cencStszVar(sizes ...uint32) []byte {
+	p := make([]byte, 12+4*len(sizes))
+	binary.BigEndian.PutUint32(p[8:12], uint32(len(sizes)))
+	for i, s := range sizes {
+		binary.BigEndian.PutUint32(p[12+i*4:16+i*4], s)
+	}
+	return makeBox("stsz", p)
+}
+
+func cencStszConst(count, fixed uint32) []byte {
+	p := make([]byte, 12)
+	binary.BigEndian.PutUint32(p[4:8], fixed)
+	binary.BigEndian.PutUint32(p[8:12], count)
+	return makeBox("stsz", p)
+}
+
+// cencStz2 构造 stz2：fieldSize 在 p[7]，count 在 p[8:12]，packed 为压缩尺寸数据。
+func cencStz2(fieldSize byte, count uint32, packed []byte) []byte {
+	p := make([]byte, 12+len(packed))
+	p[7] = fieldSize
+	binary.BigEndian.PutUint32(p[8:12], count)
+	copy(p[12:], packed)
+	return makeBox("stz2", p)
+}
+
+func cencSenc(version byte, ivs ...[]byte) []byte {
+	p := []byte{version, 0, 0, 0}
+	c := make([]byte, 4)
+	binary.BigEndian.PutUint32(c, uint32(len(ivs)))
+	p = append(p, c...)
+	for _, iv := range ivs {
+		p = append(p, iv...)
+	}
+	return makeBox("senc", p)
+}
+
+func cencStsc(entries ...[2]uint32) []byte {
+	p := make([]byte, 8+12*len(entries))
+	binary.BigEndian.PutUint32(p[4:8], uint32(len(entries)))
+	for i, e := range entries {
+		binary.BigEndian.PutUint32(p[8+i*12:12+i*12], e[0])
+		binary.BigEndian.PutUint32(p[12+i*12:16+i*12], e[1])
+	}
+	return makeBox("stsc", p)
+}
+
+// parseStbl 直接构造 stbl 并调用 parseTrackSamples。
+func parseStbl(children ...[]byte) (cencTrack, error) {
+	stblBytes := makeBox("stbl", concatBoxes(children...))
+	b, err := parseBoxAt(stblBytes, 0)
+	if err != nil {
+		return cencTrack{}, err
+	}
+	return parseTrackSamples(stblBytes, b)
+}
+
+func iv8(v byte) []byte {
+	b := make([]byte, 8)
+	b[7] = v
+	return b
+}
+
+func TestCENCParseBoxAtEdgeCases(t *testing.T) {
+	if _, err := parseBoxAt([]byte{0, 0, 0}, 0); err == nil {
+		t.Fatal("truncated header must error")
+	}
+	// size=1（64 位 largesize）
+	extended := make([]byte, 24)
+	binary.BigEndian.PutUint32(extended[0:4], 1)
+	copy(extended[4:8], []byte("mdat"))
+	binary.BigEndian.PutUint64(extended[8:16], 24)
+	b, err := parseBoxAt(extended, 0)
+	if err != nil || b.hdr != 16 || b.size != 24 {
+		t.Fatalf("largesize box: b=%+v err=%v", b, err)
+	}
+	// size=1 但 64 位尺寸被截断
+	if _, err := parseBoxAt(extended[:12], 0); err == nil {
+		t.Fatal("truncated largesize must error")
+	}
+	// size=0：box 延伸到 buffer 末尾
+	zeroSize := make([]byte, 20)
+	copy(zeroSize[4:8], []byte("free"))
+	b, err = parseBoxAt(zeroSize, 0)
+	if err != nil || b.size != 20 {
+		t.Fatalf("size=0 box: b=%+v err=%v", b, err)
+	}
+	// size 小于 header
+	bad := make([]byte, 16)
+	binary.BigEndian.PutUint32(bad[0:4], 3)
+	if _, err := parseBoxAt(bad, 0); err == nil {
+		t.Fatal("size<hdr must error")
+	}
+	// size 越界
+	binary.BigEndian.PutUint32(bad[0:4], 999)
+	if _, err := parseBoxAt(bad, 0); err == nil {
+		t.Fatal("size beyond buffer must error")
+	}
+}
+
+func TestCENCBoxHelpersErrors(t *testing.T) {
+	// childBoxes：子 box 声明越界尺寸
+	parent := makeBox("moov", concatBoxes([]byte{0, 0, 3, 200, 'x', 'x', 'x', 'x'}))
+	pb, _ := parseBoxAt(parent, 0)
+	if _, err := childBoxes(parent, pb); err == nil {
+		t.Fatal("malformed child must error")
+	}
+	if _, ok := findChild(parent, pb, "xx"); ok {
+		t.Fatal("findChild must return false on malformed children")
+	}
+	// boxPayload 越界时截断（防御分支）
+	clamp := make([]byte, 10)
+	if got := boxPayload(clamp, mp4Box{offset: 0, size: 999, hdr: 8}); len(got) != 2 {
+		t.Fatalf("boxPayload clamp len=%d", len(got))
+	}
+	// findBox：顶层 box 损坏返回 false；递归命中嵌套 box
+	if _, ok := findBox(bad8(999, "ftyp"), "moov"); ok {
+		t.Fatal("findBox malformed must be false")
+	}
+	inner := makeBox("stbl", cencStco(0))
+	chain := makeBox("moov", makeBox("trak", makeBox("mdia", makeBox("minf", inner))))
+	if _, ok := findBox(chain, "stco"); !ok {
+		t.Fatal("findBox must locate nested stco")
+	}
+}
+
+func bad8(size uint32, typ string) []byte {
+	b := make([]byte, 8)
+	binary.BigEndian.PutUint32(b[0:4], size)
+	copy(b[4:8], []byte(typ))
+	return b
+}
+
+func TestCENCParseIndexErrors(t *testing.T) {
+	// 空/极短输入：无 moov
+	if _, err := parseCENCIndex([]byte{1, 2, 3}); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("short buf: err=%v", err)
+	}
+	// ftyp 但无 moov
+	if _, err := parseCENCIndex(makeBox("ftyp", []byte("isom"))); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("no moov: err=%v", err)
+	}
+	// 顶层 box 损坏
+	if _, err := parseCENCIndex(bad8(999, "ftyp")); err == nil {
+		t.Fatal("broken top-level box must error")
+	}
+	// moov 内 trak 声明越界
+	if _, err := parseCENCIndex(makeBox("moov", bad8(999, "trak"))); err == nil {
+		t.Fatal("malformed trak must error")
+	}
+	// trak 缺少 mdia/minf/stbl：无有效 track → errCENCNoSenc
+	noMdia := makeBox("moov", makeBox("trak", makeBox("tkhd", make([]byte, 8))))
+	if _, err := parseCENCIndex(noMdia); !errors.Is(err, errCENCNoSenc) {
+		t.Fatalf("trak without mdia: err=%v", err)
+	}
+	noMinf := makeBox("moov", makeBox("trak", makeBox("mdia", makeBox("mdhd", nil))))
+	if _, err := parseCENCIndex(noMinf); !errors.Is(err, errCENCNoSenc) {
+		t.Fatalf("mdia without minf: err=%v", err)
+	}
+	noStbl := makeBox("moov", makeBox("trak", makeBox("mdia",
+		concatBoxes(makeBox("mdhd", nil), makeBox("minf", makeBox("vmhd", nil))))))
+	if _, err := parseCENCIndex(noStbl); !errors.Is(err, errCENCNoSenc) {
+		t.Fatalf("minf without stbl: err=%v", err)
+	}
+	// stbl 内 stco 截断：parseTrackSamples 失败
+	badStbl := makeBox("moov", makeBox("trak", makeBox("mdia", makeBox("minf",
+		makeBox("stbl", makeBox("stco", []byte{0, 0, 0, 1}))))))
+	if _, err := parseCENCIndex(badStbl); err == nil {
+		t.Fatal("truncated stco must error")
+	}
+}
+
+func TestCENCTrackTablesEdgeCases(t *testing.T) {
+	// stco 过短 / 条目截断
+	if _, err := parseStbl(makeBox("stco", []byte{0, 0, 0, 1})); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("stco short: %v", err)
+	}
+	truncStco := makeBox("stco", func() []byte {
+		p := make([]byte, 12)
+		binary.BigEndian.PutUint32(p[4:8], 2)
+		return p
+	}())
+	if _, err := parseStbl(truncStco, cencStszVar(10), cencSenc(0, iv8(1))); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("stco truncated entries: %v", err)
+	}
+
+	// co64 正常路径
+	track, err := parseStbl(cencCo64(100, 200), cencStszVar(10, 20), cencSenc(0, iv8(1), iv8(2)))
+	if err != nil {
+		t.Fatalf("co64: %v", err)
+	}
+	if len(track.samples) != 2 || track.samples[1].offset != 200 || track.samples[0].size != 10 {
+		t.Fatalf("co64 samples wrong: %+v", track.samples)
+	}
+	// co64 过短 / 截断
+	if _, err := parseStbl(makeBox("co64", []byte{0, 0, 0, 1})); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("co64 short: %v", err)
+	}
+	truncCo64 := makeBox("co64", func() []byte {
+		p := make([]byte, 12)
+		binary.BigEndian.PutUint32(p[4:8], 2)
+		return p
+	}())
+	if _, err := parseStbl(truncCo64, cencStszVar(10), cencSenc(0, iv8(1))); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("co64 truncated: %v", err)
+	}
+
+	// stsz 过短 / 变长条目截断 / 固定 sample_size
+	if _, err := parseStbl(cencStco(0), makeBox("stsz", make([]byte, 8))); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("stsz short: %v", err)
+	}
+	truncStsz := makeBox("stsz", func() []byte {
+		p := make([]byte, 16)
+		binary.BigEndian.PutUint32(p[8:12], 2)
+		return p
+	}())
+	if _, err := parseStbl(cencStco(0, 0), truncStsz, cencSenc(0, iv8(1), iv8(2))); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("stsz truncated: %v", err)
+	}
+	if track, err = parseStbl(cencStco(0, 16), cencStszConst(2, 16), cencSenc(0, iv8(1), iv8(2))); err != nil {
+		t.Fatalf("constant stsz: %v", err)
+	} else if track.samples[1].size != 16 {
+		t.Fatalf("constant stsz size=%d", track.samples[1].size)
+	}
+
+	// stz2：4/8/16 位三种 field_size + 非法 field_size + 过短 + 数据截断
+	tt, err := parseStbl(cencStco(0, 3, 18), cencStz2(4, 3, []byte{0x3f, 0x20}), cencSenc(0, iv8(1), iv8(2), iv8(3)))
+	if err != nil || len(tt.samples) != 3 || tt.samples[2].size != 2 {
+		t.Fatalf("stz2 nibble: %+v err=%v", tt.samples, err)
+	}
+	if tt, err = parseStbl(cencStco(0, 16), cencStz2(8, 2, []byte{16, 32}), cencSenc(0, iv8(1), iv8(2))); err != nil ||
+		tt.samples[1].size != 32 {
+		t.Fatalf("stz2 byte: %+v err=%v", tt.samples, err)
+	}
+	packed16 := make([]byte, 4)
+	binary.BigEndian.PutUint16(packed16[0:2], 16)
+	binary.BigEndian.PutUint16(packed16[2:4], 32)
+	if tt, err = parseStbl(cencStco(0, 16), cencStz2(16, 2, packed16), cencSenc(0, iv8(1), iv8(2))); err != nil ||
+		tt.samples[1].size != 32 {
+		t.Fatalf("stz2 16-bit: %+v err=%v", tt.samples, err)
+	}
+	if _, err = parseStbl(cencStco(0), cencStz2(3, 1, nil), cencSenc(0, iv8(1))); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("stz2 invalid field size: %v", err)
+	}
+	if _, err = parseStbl(cencStco(0), makeBox("stz2", make([]byte, 8)), cencSenc(0, iv8(1))); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("stz2 short: %v", err)
+	}
+	for _, fs := range []byte{4, 8, 16} {
+		if _, err = parseStbl(cencStco(0), cencStz2(fs, 2, nil), cencSenc(0, iv8(1), iv8(2))); !errors.Is(err, errCENCInvalid) {
+			t.Fatalf("stz2 field=%d truncated data must error", fs)
+		}
+	}
+
+	// senc：过短、subsample 标志、version=1（16 字节 IV）、IV 截断
+	if _, err = parseStbl(cencStco(0), cencStszVar(10), makeBox("senc", []byte{0, 0, 0, 1})); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("senc short: %v", err)
+	}
+	subsample := makeBox("senc", concatBoxes([]byte{0, 0, 2, 0, 0, 0, 0, 1}, iv8(1)))
+	if _, err = parseStbl(cencStco(0), cencStszVar(10), subsample); !errors.Is(err, errCENCSubsampleNotSupported) {
+		t.Fatalf("subsample must be rejected: %v", err)
+	}
+	iv16 := []byte("0123456789abcdef")
+	v1, err := parseStbl(cencStco(0), cencStszConst(1, 32), cencSenc(1, iv16))
+	if err != nil || len(v1.samples) != 1 || len(v1.samples[0].iv) != 16 {
+		t.Fatalf("senc v1: %+v err=%v", v1.samples, err)
+	}
+	key := []byte("0123456789abcdef")
+	plain := bytes.Repeat([]byte{7}, 32)
+	block, _ := aes.NewCipher(key)
+	ct := make([]byte, 32)
+	cipher.NewCTR(block, iv16).XORKeyStream(ct, plain)
+	got, err := decryptSample(ct, v1.samples[0].iv, key)
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("v1 16-byte IV decrypt: equal=%v err=%v", bytes.Equal(got, plain), err)
+	}
+	// senc 声明 3 个 IV 但只放 2 个：截断报错
+	if _, err = parseStbl(cencStco(0, 0), cencStszVar(10, 10),
+		makeBox("senc", concatBoxes([]byte{0, 0, 0, 0, 0, 0, 0, 3}, iv8(1), iv8(2)))); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("senc truncated IVs: %v", err)
+	}
+
+	// 数量不齐：以最少者为准（senc 1 < stco/stsz 2）
+	if track, err = parseStbl(cencStco(0, 10), cencStszVar(10, 10), cencSenc(0, iv8(1))); err != nil || len(track.samples) != 1 {
+		t.Fatalf("count clamp: n=%d err=%v", len(track.samples), err)
+	}
+	// chunk 偏移少于 IV 数：n 被 sampleOffsets 钳齐
+	if track, err = parseStbl(cencStco(0), cencStszVar(10, 10), cencSenc(0, iv8(1), iv8(2))); err != nil || len(track.samples) != 1 {
+		t.Fatalf("offset clamp: n=%d err=%v", len(track.samples), err)
+	}
+	// stsc 损坏：expandSampleOffsets 的错误必须向上透传
+	if _, err = parseStbl(cencStco(0), cencStszVar(10), cencSenc(0, iv8(1)),
+		makeBox("stsc", []byte{0, 0, 0, 1})); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("malformed stsc must propagate: %v", err)
+	}
+
+	// 缺少 stsc 时默认每 chunk 1 sample
+	if _, err := expandSampleOffsets(nil, mp4Box{}, nil, nil); err != nil {
+		t.Fatalf("missing stsc should default per-chunk=1: %v", err)
+	}
+}
+
+func TestCENCExpandSampleOffsetsEdgeCases(t *testing.T) {
+	stblBad := makeBox("stbl", concatBoxes(cencStco(0), makeBox("stsc", []byte{0, 0, 0, 1})))
+	b, _ := parseBoxAt(stblBad, 0)
+	if _, err := expandSampleOffsets(stblBad, b, []int64{0}, []int64{10}); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("stsc short: %v", err)
+	}
+	entryTrunc := makeBox("stsc", func() []byte {
+		p := make([]byte, 16)
+		binary.BigEndian.PutUint32(p[4:8], 1)
+		return p
+	}())
+	stblTrunc := makeBox("stbl", concatBoxes(cencStco(0), entryTrunc))
+	b, _ = parseBoxAt(stblTrunc, 0)
+	if _, err := expandSampleOffsets(stblTrunc, b, []int64{0}, []int64{10}); !errors.Is(err, errCENCInvalid) {
+		t.Fatalf("stsc entry truncated: %v", err)
+	}
+	// 末 chunk 样本不足 samples_per_chunk：提前返回不报错（AAC 布局）
+	stbl := makeBox("stbl", concatBoxes(cencStco(100, 200), cencStsc([2]uint32{1, 4})))
+	b, _ = parseBoxAt(stbl, 0)
+	offsets, err := expandSampleOffsets(stbl, b, []int64{100, 200}, []int64{10, 20, 30, 40, 50})
+	if err != nil || len(offsets) != 5 {
+		t.Fatalf("last chunk partial: offsets=%v err=%v", offsets, err)
+	}
+	if offsets[4] != 200 {
+		t.Fatalf("5th sample should start at chunk2 offset 200, got %d", offsets[4])
+	}
+}
+
+func TestCENCDecryptSampleAndRangeErrors(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	if _, err := decryptSample([]byte{0}, iv8(1), []byte("short")); err == nil {
+		t.Fatal("bad key length must error")
+	}
+	if _, err := decryptSample([]byte{0}, []byte{1, 2, 3, 4}, key); err == nil {
+		t.Fatal("unsupported IV length must error")
+	}
+	mdat := make([]byte, 64)
+	idx := &cencIndex{key: key, tracks: []cencTrack{{samples: []cencSample{
+		{offset: 0, size: 16, iv: iv8(1)},
+	}}}}
+	if _, err := decryptRange(mdat, -1, 16, idx); err == nil {
+		t.Fatal("negative start must error")
+	}
+	if _, err := decryptRange(mdat, 0, 1000, idx); err == nil {
+		t.Fatal("end beyond mdat must error")
+	}
+	if _, err := decryptRange(mdat, 10, 10, idx); err == nil {
+		t.Fatal("start>=end must error")
+	}
+	// sample 与请求区间重叠但越出 mdat
+	badIdx := &cencIndex{key: key, tracks: []cencTrack{{samples: []cencSample{
+		{offset: 60, size: 16, iv: iv8(1)},
+	}}}}
+	if _, err := decryptRange(mdat, 0, 64, badIdx); err == nil {
+		t.Fatal("sample out of mdat must error")
+	}
+	// 解密器报错（坏 key）透传
+	badKeyIdx := &cencIndex{key: []byte("short"), tracks: []cencTrack{{samples: []cencSample{
+		{offset: 0, size: 16, iv: iv8(1)},
+	}}}}
+	if _, err := decryptRange(mdat, 0, 16, badKeyIdx); err == nil {
+		t.Fatal("decrypt error must propagate")
+	}
+}
+
+func TestCENCStripAndAdjustEdgeCases(t *testing.T) {
+	// stripCENCBoxes：入参过短 / moov 损坏 / stsd 内 payload 过短
+	if _, _, err := stripCENCBoxes([]byte{1, 2, 3}); err == nil {
+		t.Fatal("short moov must error")
+	}
+	if _, _, err := stripCENCBoxes(bad8(999, "moov")); err == nil {
+		t.Fatal("broken moov must error")
+	}
+	badStsd := makeBox("stsd", []byte{0, 0, 0, 0})
+	stblBad := makeBox("stbl", badStsd)
+	moovBadStsd := makeBox("moov", makeBox("trak", makeBox("mdia", makeBox("minf", stblBad))))
+	if _, _, err := stripCENCBoxes(moovBadStsd); err == nil {
+		t.Fatal("stsd short payload must error")
+	}
+
+	// adjustStcoOffsets：入参损坏 / 子 box 损坏
+	if _, err := adjustStcoOffsets([]byte{1, 2, 3}, 0); err == nil {
+		t.Fatal("adjust with broken moov must error")
+	}
+	moovBadChild := makeBox("moov", bad8(999, "trak"))
+	if _, err := adjustStcoOffsets(moovBadChild, 0); err == nil {
+		t.Fatal("adjust with malformed child must error")
+	}
+	// 递归进入 trak 后子 box 损坏：深层 walk 错误透传
+	moovBadNested := makeBox("moov", makeBox("trak", bad8(999, "elst")))
+	if _, err := adjustStcoOffsets(moovBadNested, 0); err == nil {
+		t.Fatal("adjust with malformed nested trak child must error")
+	}
+	// stco 条目截断只 break 不报错；payload 过短跳过
+	stcoTrunc := func() []byte {
+		p := make([]byte, 12)
+		binary.BigEndian.PutUint32(p[4:8], 5)
+		return makeBox("stco", p)
+	}()
+	stcoShort := makeBox("stco", []byte{0, 0, 0, 0})
+	chain := makeBox("moov", makeBox("trak", makeBox("mdia", makeBox("minf",
+		makeBox("stbl", concatBoxes(stcoTrunc, stcoShort))))))
+	if _, err := adjustStcoOffsets(chain, -10); err != nil {
+		t.Fatalf("truncated/short stco must not error: %v", err)
+	}
+	// co64 正常调整 + 截断 break
+	co64 := cencCo64(1000)
+	co64Trunc := func() []byte {
+		p := make([]byte, 12)
+		binary.BigEndian.PutUint32(p[4:8], 3)
+		return makeBox("co64", p)
+	}()
+	chain = makeBox("moov", makeBox("trak", makeBox("mdia", makeBox("minf",
+		makeBox("stbl", concatBoxes(co64, co64Trunc))))))
+	out, err := adjustStcoOffsets(chain, -10)
+	if err != nil {
+		t.Fatalf("co64 adjust: %v", err)
+	}
+	if b := findBoxStart(out, "co64"); b < 0 {
+		t.Fatal("co64 missing after adjust")
+	} else {
+		box, _ := parseBoxAt(out, b)
+		p := boxPayload(out, box)
+		if got := binary.BigEndian.Uint64(p[8:16]); got != 990 {
+			t.Fatalf("co64 offset=%d want 990", got)
+		}
+	}
+
+	// stripBoxesRecursive：直接子 box 损坏 / 嵌套容器（edts）内子 box 损坏
+	if _, err := stripBoxesRecursive(nil, mustBox(t, makeBox("moov", bad8(999, "trak"))), map[string]bool{}); err == nil {
+		t.Fatal("malformed direct child must error")
+	}
+	badEdts := makeBox("moov", makeBox("edts", bad8(999, "elst")))
+	if _, err := stripBoxesRecursive(nil, mustBox(t, badEdts), map[string]bool{}); err == nil {
+		t.Fatal("malformed nested child must error")
+	}
+
+	// rebuildBox 16 字节 header
+	big := rebuildBox(16, "mdat", []byte("payload"))
+	if len(big) != 23 || binary.BigEndian.Uint32(big[0:4]) != 1 ||
+		binary.BigEndian.Uint64(big[8:16]) != 23 {
+		t.Fatalf("rebuildBox largesize wrong: len=%d hdr=%x", len(big), big[:16])
+	}
+}
+
+func mustBox(t *testing.T, buf []byte) mp4Box {
+	t.Helper()
+	b, err := parseBoxAt(buf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestCENCStripStsdEdgeCases(t *testing.T) {
+	// entry 解析失败：8 字节头后残留一个声明越界尺寸的 entry 头
+	stsdBytes := makeBox("stsd", concatBoxes(
+		[]byte{0, 0, 0, 0, 0, 0, 0, 1},
+		[]byte{0, 0, 3, 200, 'x', 'x', 'x', 'x'},
+	))
+	if _, err := stripStsd(stsdBytes, mustBox(t, stsdBytes)); err == nil {
+		t.Fatal("truncated entry must error")
+	}
+	// enca 但无 sinf
+	encaNoSinf := makeBox("enca", make([]byte, 8+28))
+	stsdBytes = makeBox("stsd", concatBoxes([]byte{0, 0, 0, 0, 0, 0, 0, 1}, encaNoSinf))
+	if _, err := stripStsd(stsdBytes, mustBox(t, stsdBytes)); err == nil {
+		t.Fatal("enca without sinf must error")
+	}
+}
+
+func TestCENCDecryptSampleEntry(t *testing.T) {
+	entry := func(typ string, fixed int, children ...[]byte) []byte {
+		return makeBox(typ, concatBoxes(append([][]byte{make([]byte, fixed)}, children...)...))
+	}
+	call := func(raw []byte) ([]byte, error) {
+		return decryptSampleEntry(raw, mustBox(t, raw))
+	}
+	// 非加密 entry 原样返回
+	avc1 := entry("avc1", 78, makeBox("avcC", []byte{1}))
+	if out, err := call(avc1); err != nil || !bytes.Equal(out, avc1) {
+		t.Fatalf("plain entry passthrough: equal=%v err=%v", bytes.Equal(out, avc1), err)
+	}
+	// enca → mp4a：类型还原、sinf 移除、size 修正
+	frma := makeBox("frma", []byte("mp4a"))
+	sinf := makeBox("sinf", concatBoxes(frma, makeBox("schm", make([]byte, 12))))
+	enca := entry("enca", 28, sinf)
+	out, err := call(enca)
+	if err != nil {
+		t.Fatalf("enca decrypt: %v", err)
+	}
+	if string(out[4:8]) != "mp4a" || bytes.Contains(out, []byte("sinf")) {
+		t.Fatalf("enca output wrong: type=%q containsSinf=%v", string(out[4:8]), bytes.Contains(out, []byte("sinf")))
+	}
+	if int(binary.BigEndian.Uint32(out[0:4])) != len(out) {
+		t.Fatalf("enca size header=%d actual=%d", binary.BigEndian.Uint32(out[0:4]), len(out))
+	}
+	// encv → hvc1
+	encv := entry("encv", 78, makeBox("sinf", makeBox("frma", []byte("hvc1"))))
+	if out, err = call(encv); err != nil || string(out[4:8]) != "hvc1" || bytes.Contains(out, []byte("sinf")) {
+		t.Fatalf("encv decrypt: type=%q err=%v", string(out[4:8]), err)
+	}
+	// 固定字段后子 box 损坏（残留须满 8 字节才会进入子 box 解析）
+	if _, err := call(entry("enca", 28, []byte{0, 0, 3, 200, 'x', 'x', 'x', 'x'})); err == nil {
+		t.Fatal("garbage child must error")
+	}
+	// sinf 缺 frma
+	if _, err := call(entry("enca", 28, makeBox("sinf", makeBox("schm", nil)))); err == nil {
+		t.Fatal("sinf without frma must error")
+	}
+	// frma 过短
+	if _, err := call(entry("enca", 28, makeBox("sinf", makeBox("frma", []byte("mp"))))); err == nil {
+		t.Fatal("short frma must error")
+	}
+}
+
+func TestCENCParseRangeTable(t *testing.T) {
+	// parseCENCRange 单元行为表驱动
+	const total int64 = 100
+	cases := []struct {
+		header                string
+		start, end            int64
+		hasRange, satisfiable bool
+	}{
+		{"", 0, 100, false, true},
+		{"bytes=10-20", 10, 21, true, true},
+		{"bytes=10-", 10, 100, true, true},
+		{"bytes=-30", 70, 100, true, true},
+		{"bytes=-1000", 0, 100, true, true},
+		{"bytes=100-", 0, 0, true, false},
+		{"bytes=abc-def", 0, 100, false, true},
+		{"bytes=abc", 0, 100, false, true},  // 无连字符：畸形
+		{"bytes=-abc", 0, 100, false, true}, // 后缀长度不可解析：畸形
+		{"bytes=-0", 0, 100, false, true},   // 后缀长度非正：畸形
+		{"bytes=-", 0, 100, false, true},
+		{"bytes=50-10", 50, 100, true, true}, // 反转区间按开区间处理
+		{"items=0-10", 0, 100, false, true},
+		{"bytes=10-20,40-50", 10, 21, true, true},
+		{"bytes=10-999", 10, 100, true, true}, // 显式末点越界：钳到 total
+	}
+	for _, c := range cases {
+		s, e, hr, ok := parseCENCRange(c.header, total)
+		if s != c.start || e != c.end || hr != c.hasRange || ok != c.satisfiable {
+			t.Errorf("parseCENCRange(%q) = (%d,%d,%v,%v), want (%d,%d,%v,%v)",
+				c.header, s, e, hr, ok, c.start, c.end, c.hasRange, c.satisfiable)
+		}
 	}
 }
