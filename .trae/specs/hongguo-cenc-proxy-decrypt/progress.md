@@ -109,3 +109,13 @@
 - 如实记录：本轮未抓到「用户 seek 触发的代理 mid-mdat Range 解密」（8e22 的 Range 为 libmpv 尾部重取）；该行为由 Go 单测（parseCENCRange/decryptRange 100% 覆盖）与 Task 13 ep100 两次 mid-mdat seek Range e2e 持续担保。
 - 文件：无生产代码改动；仅 tasks.md（新增并关闭 Task 14）与本文件。AGENTS.md 无需更新（所有现象均在既有「先网络后变体」分诊章节覆盖）。
 - 结论：HEAD 882ac85 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；无遗留代码问题，spec 全部任务（1–14）闭环。
+
+## Round 7 (Implementation regression, Task 15, 2026-11-05)
+
+- 全新会话复验 HEAD 7d6fa17（工作树干净；`git diff 882ac85..HEAD` 仅 docs 提交，零生产代码改动）：spec 14 个任务均已闭环，本轮新增并完成 Task 15（本地模拟器回归）。
+- 门禁全绿：`gofmt -l`/`go vet ./...` 干净；`go test -race -count=1 ./...` ok 39.6s 无 race（core）；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `cleanTestDebugUnitTest testDebugUnitTest` 8 tests/0 failures（XML 22:48 新鲜）。重编 `libduanju_core.so`（15,704,208B）+ release APK（32.3MB，5 个必需 .so 齐全），install Success，冷启动 pid 3278，证据 gitignored 的 `build/verify/cenc/r12/`。
+- 设备 E2E（22:50–23:15，ep79 手动起播，自动连播 ep80→ep100 终幕）：CENCDecrypt 合计 **24 ready / 21 decrypt / 23 session_end / 8 fallback**。**13 个代理播放会话全部闭合**（requests=1–3，samples/bytes 平衡）：含 2e04d76b0aae（req1 整文件 8281 samples/9.0MB）、b1ed954f71a1（requests=2：tail Range 8460733-8644455/229 + 全量重取）、fef1db0819c6（requests=3，含**自然发生的 mid-mdat Range 3333101-3553112/431 samples**）、1e1ab8c919f99（total=6492535，即 Task 12 记录的截断易发文件，本次 prepare 一次 ready）、ep100 会话 7e71efe05f46（整文件+tail 229，播到终幕）。
+- **8 个 fallback 全部 reason=head_read:deadline**，集中在 22:50:48–22:52:35 开场劣化窗口（ICMP/DNS 正常、宿主 baidu 203ms，仅到媒体 CDN HTTP 路径劣化，与 Task 12–14 同型）；劣化期 ep79–84 走 **libmpv key 回退正常播放**（AC-6 现场再验证）；0 个 parse/strip/variant 拒绝。全程 0 `cenc_decrypt_failed`、0 `Error decoding video`、0 `decryption_key`、0 `EGL_BAD`、0 FATAL；`c2.goldfish.hevc.decoder` 473 行。2 条 "Failed initializing" 是系统 Google TTS（pid 3105）非 App。
+- 新观察（非缺陷）：3933 条 `Error decoding audio`（Flutter Diary，~293/s）严格集中在两个切集瞬间 23:00:20–24 与 23:03:19–27（劣化恢复后首集打开；叠加我在切集瞬间连做 seek 滑动），同时刻日志可见视频解码器 teardown/recreate（ComponentModule unload、setOutputSurface 迁移）与 AudioTrack 21→25 建/销风暴；23:03:28 后约 12 分钟 11+ 个代理会话（含 23:12:46 受控 seek）零新增，AudioTrack 持续投递数百万帧（如 track 33 4,107,370 frames），视频全程 0 错误无花屏。判定为切集/seek 竞态 reconfig 良性噪声（同已知 BAD_INDEX/discarded 噪声类），非明文损坏（对照 Round 2 IV 错误：视频花屏+音频错误持续）。分诊判据已补入 AGENTS.md。
+- 像素：代理会话 q0–q2 3/3 出画（mean 88.5–96.2、std 67.5–69.6、diff 37–62、chg 55–76%、thumbX 189→223）；seek k0→k1（ep88 7%→78%，diff 77.3/chg 86.1%/thumbX 331→451）、k2→k3（ep90 35%→85%，diff 53.5/chg 76.3%/thumbX 222→493）、s1→s2（回拖 thumbX 493→75，diff 82/chg 88.5%）；ep99 u0/u1 出画（thumbX 180→197）；起播期 p2–p4 出画（p5/p6 全黑为片尾切集过渡）；ep100 终幕末帧人物特写清晰。截图人眼复核无花屏、字幕弹幕同步。
+- 文件：无生产代码改动；tasks.md（新增并关闭 Task 15）、AGENTS.md（audio 突发分诊条目）、本文件。结论：HEAD 7d6fa17 回归通过，AC-1–AC-8 维持满足；无遗留问题。
