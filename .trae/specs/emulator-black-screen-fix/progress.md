@@ -168,3 +168,18 @@
 - **质量门禁（全绿）**：`flutter analyze` No issues found；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137 passed；`cd native && go test ./...` ok；Kotlin JVM `./gradlew :app:testDebugUnitTest` BUILD SUCCESSFUL。
 - **结论**：spec 的全部 AC（AC-1 至 AC-8）在当前实际本地模拟器 + 当前 USB 连接真机上得到最终复核通过；修复（模拟器 `vo=mediacodec_embed`+`hwdec=mediacodec`、真机 `vo=gpu`+`hwdec=auto-safe` 逐行等价）工作正常，真机硬解能力无回退。本 spec 正式结项，无遗留待办。
 - 证据归档：`build/verify/bsf/r12/`（emu/phone 帧序列、logcat、device 日志）。
+
+## Round 13（Implementation，2026-11-05）— 双端最终复核（当前实际连接设备）
+
+- 设备口径严格按用户指令执行：模拟器只用本机 AVD（emulator-5554，Medium_Phone_API_36.1，arm64-v8a，`-gpu auto`，硬件 ranchu）；真机只用当前 USB 连接电脑的手机（HUAWEI BAL-AL00，序列号 TVG0222711002476，Adreno 660，hardware=qcom）。两端本轮均在线。
+- 背景：spec 全部 Task 1–10 与 Issue 1 已于 Round 11–12 闭环 `[x]`，工作树干净，HEAD=`35eb6b8`。本轮为用户重申设备口径后，在**当前实际连接的本地模拟器 + USB 真机**上做最终端到端复核，未改动任何业务源码。
+- **模拟器端（emulator-5554）**：
+  - `DuanjuDevice: deviceInfo emulator=true hardware=ranchu brand=google`，模拟器标记正确，走 `vo=mediacodec_embed`+`hwdec=mediacodec` 回退路径。
+  - 播放剧集 5 帧/10 秒像素指标：mean 65.03–95.81 / std 35.98–58.22（阈值 12/12），5/5 帧判定「出画」；帧间 mean_diff 37.38–58.47（阈值 4），画面随时间变化；进度条 thumbX 472→490→512→533 单调推进。
+  - logcat：`c2.goldfish.hevc.decoder` surface 直出（mediacodec_embed 路径）；`EGL_BAD_ATTRIBUTE`=0、`Could not create EGL context`=0、`unloading dll`=0、`FATAL EXCEPTION`=0；`discarded an unknown buffer`=7（集间 reconfig 良性噪声，无组件卸载伴随，与 Round 7/8 一致）。
+- **真机端（TVG0222711002476）**：
+  - `DuanjuDevice: deviceInfo emulator=false hardware=qcom brand=HUAWEI`，真机未走模拟器回退，默认 `vo=gpu`+`hwdec=auto-safe`。
+  - 播放剧集横屏 2790x1188，5 帧像素指标：mean 24.63–46.33 / std 27.02–44.24（阈值 12/12），5/5 帧「出画」；帧间 mean_diff 25.48–26.50，画面随时间变化。
+  - logcat 定向捕获 `c2.qti.hevc.decoder#86`（Qualcomm 硬件 HEVC 解码器，AC-5 满足）；`FATAL EXCEPTION`=0、`EGL_BAD_ATTRIBUTE`=0、`discarded an unknown buffer`=0。
+- **结论**：spec 的全部 AC（AC-1 至 AC-8）在当前实际本地模拟器 + 当前 USB 连接真机上再次复核通过；修复（模拟器 `vo=mediacodec_embed`+`hwdec=mediacodec`、真机 `vo=gpu`+`hwdec=auto-safe` 逐行等价）工作正常，真机硬解能力无回退。本 spec 已结项，无遗留待办；工作树保持干净。
+- 证据归档：`build/verify/bsf/r13/emu/`（frame_01–05、logcat_play.txt）与 `build/verify/bsf/r13/phone/`（p_frame_01–05、p_logcat.txt）。
