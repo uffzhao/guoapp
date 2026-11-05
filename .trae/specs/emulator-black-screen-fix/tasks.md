@@ -78,7 +78,7 @@
 ---
 
 ## [ ] Task 5: 模拟器专用解码回退（严格门控）
-- **前提修正（Round 4）**: Task 2 矩阵 + Task 9 已证明单靠 hwdec 回退（含 `no` 纯软解、Impeller/Skia 两渲染器）**不能出画**——EGL 建上下文失败在解码之前。本任务的 hwdec 回退只有在 Issue 1 候选②（mpv gpu-context/vo 实验）找到出画路径后才可能作为组合手段；若候选②证明应用层无法绕过，本任务需重新定义或关闭。Task 4（模拟器检测）不受影响，可先行。
+- **前提修正（Round 5 更新）**: Task 10 已找到并实证出画组合：模拟器下 **`vo=mediacodec_embed`（必须在 [playback_handle.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/player/playback_handle.dart) 的 `VideoController(...)` 构造期经 `VideoControllerConfiguration(vo: ...)` 注入，提前 setProperty 会因 wid=0 原生断言崩溃）+ `hwdec=mediacodec`（surface 模式，非 mediacodec-copy）**，默认 `-gpu auto` 即出画且 EGL 错误归零。故本任务从「hwdec 回退」重塑为「模拟器门控的 vo+hwdec 组合回退」：仍依赖 Task 4 的模拟器标记；真机 vo 保持默认（null→'gpu'），逐行等价。待设计点：① hwdec 优先经 `VideoControllerConfiguration(hwdec: ...)` 在控制器创建期下发（模拟器上 media_kit 默认已降为 `no`，App `_configure()` 又覆盖为 auto-safe，需统一为 mediacodec）；② 用户显式选软解/硬解兼容时与 embed 的兼容策略（embed 仅支持 surface mediacodec；vo=gpu 在模拟器任意 hwdec 均黑屏）；③ 用户偏好门控语义（FR-5）不变。
 - **Priority**: high
 - **Depends On**: Task 4, Task 2
 - **Description**:
@@ -163,9 +163,32 @@
 
 ---
 
+## [x] Task 10: Spike — mpv 属性级实验能否绕过 EGL 失败（Issue 1 候选②）
+- **完成于**: Round 5（2026-11-05）。**结论：找到应用层可行出画路径**——`vo=mediacodec_embed` + `hwdec=mediacodec`（surface 直出，完全绕过 libmpv 自建 EGL）。证据 `build/verify/bsf/spike_vo/`（README 结论表 + 三变体 e1a/e1/e2 的帧/logcat/metrics/counters + 复跑脚本 spike_vo_run.sh）。
+- **变体结果**：E1（`VideoControllerConfiguration(vo:'mediacodec_embed')` + MPV_EXTRA `hwdec=mediacodec`）→ 出画，6/6 帧 mean 43.8–86.0 / std 37.0–56.2 / diff 34.7–62.3（阈值 12/12/4），人眼复核第 17→18 集真实画面并自动续播；日志 `VO: [mediacodec_embed] 1080x1920 mediacodec`、`Using hardware decoding (mediacodec)`，EGL 建上下文失败 0、EGL_BAD_ATTRIBUTE 0、unloading dll 0、FATAL 0，默认 `-gpu auto` 零启动参数。E1a（在 `_configure()` 提前 setProperty vo，wid=0）→ `vo_mediacodec_embed.c:40 assertion WinID!=0` SIGABRT，固化顺序约束。E2（`vo=gpu-next`）→ 运行时 `Video output gpu-next not found!` → VO=null 黑屏（libmpv v0.36.0 构建串 `-Dlibplacebo=disabled -Dvulkan=disabled`，gpu-next 未编入）。
+- **关键工程事实**：media_kit_video 2.0.1 官方支持 mediacodec_embed（`android_video_controller/real.dart:55-70` widListener 保证 vo=null→surface-size→wid→vo→vid 顺序并对 embed 做 vid 重初始化）；vo 必须在 `VideoController(...)` 构造期注入，不能走 `_configure()` 的 setProperty；media_kit_video 自带 `Utils.IsEmulator`（模拟器默认 hwdec=no），但 App `_configure()` 的 auto-safe 会覆盖它。残余噪声不影响出画：`setOutputSurface ... BAD_INDEX`×8（reconfig 时）、discarded unknown buffer×4（集间切换一次突发，无 unloading）。
+- **TR 状态**：TR-10.1/10.2/10.3 全部达成（同口径日志/指标、失败点明确、代表帧人眼复核）。
+- **收尾**：两处临时插桩（playback_handle.dart 的 MPVLogLevel.v/mpvdiag/MPV_VO、playback_session.dart 的 MPV_EXTRA）已还原并与 HEAD 逐字一致；重建非插桩 release（libapp.so 无 mpvdiag 字符串）重装模拟器，冒烟 PID 稳定、0 FATAL/0 mpvdiag/0 站源错误、发现页正常。
+- **Priority**: high
+- **Depends On**: Task 9
+- **Description**:
+  - Task 2/9 已排除 `-gpu`×3、`hwdec`×3、Flutter 渲染器×2；本 spike 验证应用层仅剩的非 GL 出画路径与属性杠杆，全部通过临时插桩（`MPVLogLevel.v` + `mpvdiag` 日志转发 + `--dart-define=MPV_EXTRA=k=v,k=v` 在 `_configure()` 末尾覆盖属性），用后还原。
+  - 预勘察（libmpv.so v0.36.0，构建串 `-Dlibplacebo=disabled -Dvulkan=disabled`）：**`vo=gpu-next` 未编入**（strings 无 gpu-next）；`vo=mediacodec_embed`（`video/out/vo_mediacodec_embed.c`）与 JNI `android/view/Surface`/MediaCodec 胶水在库内。
+  - 变体：E1 `vo=mediacodec_embed,hwdec=mediacodec`（MediaCodec surface 直出 wid Surface → SurfaceTexture → Flutter 纹理，完全绕过 libmpv 自建 EGL）；E2 `vo=gpu-next`（预期不支持，作为对照证据）；必要时追加变体。
+  - 每变体：release arm64 构建 → 装 emulator-5554（`-gpu auto` 默认）→ 播放同一剧集 ≥12 秒 → 6 帧截图 + 像素指标（mean≥12/std≥12/diff≥4）+ 全量 logcat（VO 选择、`Using hardware decoding`、GL/EGL、MediaCodec/JNI、hidden API、FATAL）。
+  - 证据归档 `build/verify/bsf/spike_vo/`；spike 只产出结论，不落地默认值。
+- **Acceptance Criteria Addressed**: AC-1（根因/可行性收敛），为 Task 5 重塑与 FR-4 选型提供实证
+- **Test Requirements**:
+  - `programmatic` TR-10.1: 每个变体有同口径 logcat/帧/指标，mpv 实际 VO 与 hwdec 取值可从日志确认
+  - `programmatic` TR-10.2: E1 若出画，像素指标全部达标且无视频路径 EGL 错误；若失败，日志给出明确失败点（VO 初始化/JNI/hidden API/codec surface）
+  - `human-judgment` TR-10.3: 代表帧人眼复核，结论写入 tasks.md 与 progress.md
+- **Notes**: 若 E1 成功，Task 5 从「hwdec 回退」重塑为「模拟器下 vo=mediacodec_embed + hwdec=mediacodec」组合（仍由模拟器标记 + 用户偏好门控）；若 E1/E2 均失败，Issue 1 转候选③（gfxstream/镜像层限制，超应用层范围，升级决策）。真机本轮不参与，保持 USB 在线留待 Task 7。
+
+---
+
 ## [ ] Issue 1: libmpv 在模拟器 Surface 上 GLES2 EGL context 创建 100% 失败（黑屏共因）
 - **Discovered During**: Task 2
-- **Blocks Current Task**: 否（Task 2 已完成）；阻塞 Task 3 成立与 Task 5 的出画目标
+- **Blocks Current Task**: 否。Task 3 已否定关闭；**Round 5/Task 10 已找到应用层出画路径（绕过而非修复 EGL）**，Task 5 解除阻塞并重塑为 `vo=mediacodec_embed + hwdec=mediacodec` 的模拟器门控组合。EGL 失败本身仍未被“修复”（gfxstream/镜像层），但不再阻塞业务目标。
 - **Description**:
   - 现象：4 种 `-gpu` 模式（auto/host/angle_indirect/swiftshader_indirect）× 3 档 hwdec（auto-safe/mediacodec-copy/no）共 12 组合视频区全部纯黑（mean/std/diff 全 0）。
   - 实际失效点：libmpv `vo/gpu/opengl` 在 media_kit_video 提供的 wid Surface 上 `Trying to create GLES 2.x + context.` 后立即 `Could not create EGL context for GLES 2.x +!` → `Failed initializing any suitable GPU context!` → VO 初始化失败；EGL Display 查询正常（EGL_VERSION=1.4 Android META-EGL），全矩阵无一次成功后的 `GL_VERSION=`。
@@ -180,6 +203,6 @@
   2. 设置中任选一档解码方式，播放红果站源任一 HEVC 剧集。
   3. logcat 观察 `vo/gpu/opengl: Could not create EGL context for GLES 2.x +!`，截图视频区全黑。
 - **Notes**:
-  - 候选方向进展：① ~~验证既有兼容渲染开关 `duanju_rendering`（`--enable-impeller=false` 切 Skia）~~ → **Round 4/Task 9 已排除**：Skia（auto-safe）与 Skia+软解均黑屏，软解单元 discarded/unloading 清零但 `EGL_BAD_ATTRIBUTE` 仍在（证据 `build/verify/bsf/spike_skia/`）。② 下一方向：研究 media_kit/libmpv android gpu-context 属性（gpu-context=auto、GLES 版本强制、vo=gpu-next），需临时插桩（MPVLogLevel.v + setProperty）；③ 若应用层均不可绕过，按 gfxstream/镜像兼容问题记录并升级决策（超出本 spec 应用层范围）。
+  - 候选方向进展：① ~~验证既有兼容渲染开关 `duanju_rendering`（`--enable-impeller=false` 切 Skia）~~ → **Round 4/Task 9 已排除**：Skia（auto-safe）与 Skia+软解均黑屏，软解单元 discarded/unloading 清零但 `EGL_BAD_ATTRIBUTE` 仍在（证据 `build/verify/bsf/spike_skia/`）。② ~~下一方向：研究 media_kit/libmpv android gpu-context 属性~~ → **Round 5/Task 10 已解决（绕过）**：`vo=mediacodec_embed`+`hwdec=mediacodec` 经 `VideoControllerConfiguration` 构造期注入，MediaCodec surface 直出，EGL 环节被整体绕过，模拟器默认 `-gpu auto` 出画（证据 `build/verify/bsf/spike_vo/`）；`vo=gpu-next` 不可用（定制 libmpv v0.36.0 `-Dlibplacebo=disabled`，运行时 `Video output gpu-next not found!`）。③ gfxstream/镜像层 EGL 兼容缺陷本身不再需要上游修复即不影响出画；如未来需要 vo=gpu 画质特性，再按平台问题升级。
   - 测量备注：`dumpsys SurfaceFlinger --latency <BLAST>` 在 Android 16 gfxstream 镜像只返回 refresh period（16666666ns）无帧环，后续验证 fps 需换通道（如 mpv 内部 fps/掉帧日志或 Choreographer）。
 

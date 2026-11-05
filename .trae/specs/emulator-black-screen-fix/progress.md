@@ -50,3 +50,14 @@
 - 操作经验（已入 AGENTS.md）：发现页「继续第 N 集」胶囊 (620,828) 只进详情页，直接起播用详情页底部条 (623,2226)；设置/解码弹窗/兼容渲染开关坐标已记录；普通 shell 命令里 `nohup emulator &` 会随会话回收进程，须以后台常驻任务启动模拟器。
 - 环境复原：解码方式恢复默认、兼容渲染关闭并重启确认 Impeller；应用数据为默认状态；未改任何业务源码（仅文档变更）。
 - 下一步（Round 5）：Task 4（Android 模拟器检测，Kotlin `Build.*` 启发式 + Dart `AppDevice.emulator`，带单测）可独立先行；同时为 Issue 1 候选②准备临时插桩构建（MPVLogLevel.v + setProperty），实验 `vo=gpu-next`/`gpu-context`/GLES 版本强制是否能建成 EGL 上下文——这是出画路径目前唯一未验证的应用层杠杆。
+
+## Round 5（Implementation，2026-11-05）— Task 10 spike：mpv 属性级实验成功，模拟器出画路径锁定
+
+- 设备口径按用户重申执行：模拟器只用本机 AVD（emulator-5554，本轮保持 `-gpu auto`），真机 USB 在线（TVG0222711002476/BAL-AL00）但本轮不参与（spike 仅模拟器，真机留待 Task 7）。
+- 新增 Task 10（Issue 1 候选②）。预勘察：随包 libmpv v0.36.0 构建串 `-Dlibplacebo=disabled -Dvulkan=disabled` → gpu-next 未编入；`vo_mediacodec_embed` 与 JNI Surface/MediaCodec 胶水在库内；media_kit_video 2.0.1 官方支持 `VideoControllerConfiguration(vo: 'mediacodec_embed')`，widListener 保证 vo=null→surface-size→wid→vo→vid 顺序并对 embed 做 vid 重初始化；自带 `Utils.IsEmulator`（模拟器默认 hwdec=no，但 App `_configure()` 的 auto-safe 会覆盖）。
+- 实验（证据 `build/verify/bsf/spike_vo/`，脚本 spike_vo_run.sh）：E1 vo=mediacodec_embed+hwdec=mediacodec **出画成功**——`VO: [mediacodec_embed] 1080x1920 mediacodec`、`Using hardware decoding (mediacodec)`，6/6 帧 mean 43.8–86.0/std 37.0–56.2/diff 34.7–62.3（阈值 12/12/4），chg% 64–90%，人眼复核第 17 集真实画面并自动续播第 18 集；EGL 建上下文失败 0、EGL_BAD_ATTRIBUTE 0、unloading dll 0、FATAL 0，零启动参数。E1a 在 `_configure()` 提前 setProperty vo（wid=0）→ `vo_mediacodec_embed.c:40` WinID 断言 SIGABRT，固化「vo 必须构造期注入」约束。E2 vo=gpu-next → 运行时 `Video output gpu-next not found!` → VO=null 黑屏（0/0/0，进度正常），与 strings 证据互证。
+- 机理：MediaCodec 解码后直出到 media_kit wid Surface（SurfaceTexture→Flutter 外部纹理），与 Flutter video_player 同构，整体绕过 Round 3 钉死的 libmpv GLES2 EGL 建上下文失败环节；仍用 goldfish 解码器但为 surface 直出。残余良性噪声：reconfig 时 `setOutputSurface BAD_INDEX`×8、集间切换突发 discarded unknown buffer×4（无 unloading），Task 7 长窗口再确认。
+- Task 5 已在 tasks.md 重塑：从「hwdec 回退」改为「模拟器门控的 vo=mediacodec_embed + hwdec=mediacodec 组合」，依赖 Task 4 模拟器标记；真机 vo 默认 gpu 逐行等价；记录 3 个待设计点（hwdec 注入时机、用户显式偏好与 embed 兼容性、FR-5 门控语义）。Issue 1 标注 Round 5 已绕过、解除对 Task 5 的阻塞。
+- 收尾：临时插桩（playback_handle.dart MPVLogLevel.v+mpvdiag+MPV_VO、playback_session.dart MPV_EXTRA）已还原，`git diff` 与 HEAD 逐字一致、grep 无残留；重建非插桩 release（libapp.so strings 无 mpvdiag）并重装模拟器，冒烟 PID 稳定、0 FATAL/0 mpvdiag/0 站源错误、发现页网格正常。
+- 文档：AGENTS.md 黑屏小节新增可行方案/落地约束/gpu-next 不可用/良性噪声/spike 复跑命令；tasks.md Task 10 [x]、Task 5 前提更新、Issue 1 进展更新。
+- 下一步：Round 6 做 Task 4（Android 模拟器检测：Kotlin Build.* 启发式 + AppDevice.emulator + 单测，真机/非 Android 路径安全），随后 Task 5 按重塑方案落地正式门控修复，再进 Task 7 双端对照与 Task 8 收尾。
