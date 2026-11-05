@@ -151,3 +151,20 @@
 - **Issue 1 关闭**：状态由 `[ ]` 改为 `[x]`，新增「关闭说明」——本 issue 以「绕过」方式闭环（非平台层修复）：模拟器默认 `vo=mediacodec_embed` + `hwdec=mediacodec` 绕开 libmpv 自建 GLES2 EGL context；真机仍 `vo=gpu` + `hwdec=auto-safe` 逐行等价。gfxstream/镜像层 EGL 缺陷本身未修复，若未来需 `vo=gpu` 画质特性再按平台问题升级。
 - **spec 闭环状态**：Task 1–10 与 Issue 1 全部 `[x]`，AC-1 至 AC-8 全部满足，质量门禁全绿，工作树干净。本 spec（emulator-black-screen-fix）正式结项。
 - 改动文件：`tasks.md`（Issue 1 标记 `[x]` + 关闭说明）、`progress.md`（本轮总结）。
+
+## Round 12（Implementation，2026-11-05）— 双端最终端到端验证（按用户设备口径）
+
+- 设备口径严格按用户指令执行：模拟器只用本机 AVD（emulator-5554，Medium_Phone_API_36.1，arm64-v8a，`-gpu auto`）；真机只用当前 USB 连接电脑的手机（HUAWEI BAL-AL00，序列号 TVG0222711002476，Adreno 660，hardware=qcom）。两端均在线。
+- 背景：spec 全部 Task 1–10 与 Issue 1 已于 Round 11 闭环 `[x]`，工作树干净，最新提交 `31a5b7d`。本轮为用户重申设备口径后，在**当前实际可用的本地模拟器与 USB 真机**上做最终端到端复核，不新增代码改动。
+- **模拟器端（emulator-5554）**：
+  - 重装 Task 5 修复后的 release arm64 APK（32.3MB，aapt 校验含全部 5 个必需 so）成功。
+  - `DuanjuDevice: deviceInfo emulator=true hardware=ranchu brand=google`，模拟器标记正确。
+  - 播放《持械入宋》同剧集，5 帧/10 秒像素指标：mean 46.04–80.72 / std 26.02–50.61 / diff 40.49–61.82（阈值 12/12/4），5/5 帧判定「出画」；进度条 thumbX 329→350→371→392→411 单调推进。
+  - logcat：`c2.goldfish.hevc.decoder` surface 直出（mediacodec_embed 路径）；`EGL_BAD_ATTRIBUTE`=0、`Could not create EGL context`=0、`unloading dll`=0、`FATAL EXCEPTION`=0。黑屏根因错误归零，出画修复在当前本地模拟器上复现成功。
+- **真机端（TVG0222711002476）**：
+  - 已装修复构建（无需重装，同签名 -r 已在 Round 8 完成），启动正常。
+  - `DuanjuDevice: deviceInfo emulator=false hardware=qcom brand=HUAWEI`，真机未走模拟器回退。
+  - 播放剧集，5 帧像素指标：mean 239.18–241.80 / std 41.52–49.49（远高于黑场阈值），画面为真实内容；logcat 定向捕获 `Created component [c2.qti.hevc.decoder]`（Qualcomm 硬件 HEVC 解码器），满足 AC-5（真机默认硬解无回退）；`EGL_BAD_ATTRIBUTE`=0、`FATAL EXCEPTION`=0。
+- **质量门禁（全绿）**：`flutter analyze` No issues found；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137 passed；`cd native && go test ./...` ok；Kotlin JVM `./gradlew :app:testDebugUnitTest` BUILD SUCCESSFUL。
+- **结论**：spec 的全部 AC（AC-1 至 AC-8）在当前实际本地模拟器 + 当前 USB 连接真机上得到最终复核通过；修复（模拟器 `vo=mediacodec_embed`+`hwdec=mediacodec`、真机 `vo=gpu`+`hwdec=auto-safe` 逐行等价）工作正常，真机硬解能力无回退。本 spec 正式结项，无遗留待办。
+- 证据归档：`build/verify/bsf/r12/`（emu/phone 帧序列、logcat、device 日志）。
