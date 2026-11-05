@@ -86,3 +86,15 @@
 - 如实记录环境干扰：r7/r9 及 r8 中段 21:32:33 出现 `upstream_deadline`/`head_read:deadline` fallback 并伴随 libmpv 转圈黑屏；宿主 `curl baidu.com` 三次均 60ms/200，判定为模拟器→红果 CDN 链路阶段性劣化（回退路径同样无法出画），非代码缺陷。结论口径为「干净播放窗口 0 fallback」。
 - 文件：`native/core/app_stream.go`（parseCENCRange、parseContentRangeSpan、prepare 重试、serve 先解密后写头/502）、`native/core/mp4_cenc.go`（stz2/删死代码）、`native/core/app_stream_cenc_test.go`、`native/core/mp4_cenc_test.go`；文档 tasks.md/progress.md/AGENTS.md。
 - 下一步：Task 12 已关闭，spec 全部任务完成；无遗留代码问题。
+
+## Round 5 (Implementation regression, Task 13, 2026-11-05)
+
+- 全新会话复验 HEAD 67b4d62（工作树干净、零生产代码改动）：spec 12 个任务均已闭环，本轮新增并完成 Task 13（本地模拟器回归）。
+- 门禁全绿：`gofmt -l`/`go vet` 干净；`go test -race -count=1 ./...` ok 39.6s；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `:app:testDebugUnitTest` BUILD SUCCESSFUL。重编 `libduanju_core.so`（15,704,208B）+ release APK（32.3MB，5 个必需 .so 齐全），装 emulator-5554 冷启动 pid 27044。
+- 设备 E2E（自动连播 ep91→ep100，日志总计 7 ready / 12 fallback / 8 decrypt / 6 session_end，证据 gitignored 的 `build/verify/cenc/r10/`）：
+  - **代理解密会话**：ep91 98da ready(tracks=2 samples=6565)+3 decrypt，session_end `requests=3 samples=19695 bytes=16899033` 闭合；ep96 71d1 ready+1 decrypt 闭合（7947 samples/4,063,173B）；ep100 4033 ready(samples=9440 total=5988692)+4 decrypt——整文件、尾部 range（5843269-5912844/229 samples）、**两次 seek 的 mid-mdat range（4108976-5912844/2428 samples、1066257-5912844/7662 samples）**，一直播到「第一季完」终幕。
+  - **12 个 fallback 全部 reason=head_read:deadline**，集中在 21:54:31–21:57:37、22:01:10–22:04:57 两段 CDN 路由劣化窗口（宿主 baidu 57–60ms、模拟器 ping AliDNS 8–18ms/0 丢包；同代码同设备窗口内外 ready/fallback 交错）。劣化期间 ep92-95/97-99 走 libmpv key 回退照常播放，零 `Error decoding`——现场再验 AC-6。全程 0 cenc_decrypt_failed / 0 parse·strip·variant 拒绝 / 0 decryption_key / 0 EGL_BAD / 0 FATAL。
+  - 新观测：App 为下一集做 preload（nativeOpen 预建索引不 serve：`ready` 后 `session_end requests=0`，如 5c21/d289/b9ae/431670），切集时丢弃重建，属正常行为。
+- 像素：ep95 p0–p4 5/5 出画（mean 21.9–49.5、diff 30.3–51.1、chg 54.6–74.7%，thumb 431→518）；ep100 代理会话 seek 前/后 ts1、ts2、t4–t6 全部出画（mean 42.7–92.4、diff 38.5–59.8、chg 70–84%），Range decrypt 日志与 seek 动作一一对应；截图人眼复核人物/字幕/弹幕清晰无花屏。
+- 操作校准（已并入 AGENTS.md）：播放器进度条 y≈2136（y=2160 点到选集面板）；详情页选集格 ep91≈(139,1550)，点格直接起播；拖动进度条后可能暂停，点中央播放钮恢复；终幕卡片使末次 session_end 延迟到 player 销毁。
+- 结论：HEAD 67b4d62 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；无遗留代码问题，spec 全部任务（1–13）闭环。

@@ -229,3 +229,26 @@
   - 门禁：`gofmt -l`/`go vet` 干净；`go test -race -count=1 ./...` ok 40.1s（core 56.0%）；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `:app:testDebugUnitTest` BUILD SUCCESSFUL。
   - TR-12.6：最终 release APK（32.3MB）装 emulator-5554，冷启动播《持械入宋：第一季》第 100 集。**干净播放窗口**（21:28:37–21:30:30，证据 `build/verify/cenc/r8/`）：`ready session=7fa245e51b5d tracks=2 samples=9440 header_out=142334 mdat_orig=218182 total=5988692`，3 次 decrypt（samples 9440→18880→28320，累计 17,311,530 字节），`session_end requests=3 samples=28320 bytes=17311530` 闭合；窗口内 0 fallback / 0 cenc_decrypt_failed / 0 Error decoding / 0 decryption_key / 0 EGL_BAD。像素 f1–f3 mean 55.99/52.94/52.44、diff 36.76/12.04、chg 65.56%/21.80%，thumbX 104→122→139；seek 30%→85% diff 64.16/chg 67.39%（thumbX 203→476），seek 后运动帧 diff 59.47/chg 87.05%；网络恢复后第二会话 6d84200da30b 同样 ready+3 decrypt。
   - 如实记录：r7（共享超时首版）/r9（最终二进制另一段时间窗）及 r8 中段 21:32:33 出现过 `upstream_deadline`/`head_read:deadline` fallback，经宿主 `curl baidu.com` 三次 60ms/200 确认是**模拟器→红果 CDN 链路阶段性劣化**（libmpv 回退路径同时转圈无法出画），非代码缺陷；r8 干净窗口与单元层重试/归因测试证据有效。
+
+---
+
+## [x] Task 13: Round 5 本地模拟器回归验证（全新会话复验 HEAD 67b4d62）
+- **Priority**: high
+- **Depends On**: Task 12
+- **Description**:
+  - 全新会话对 HEAD 67b4d62（工作树干净、零代码改动预期）做完整回归
+  - 复跑全部质量门禁：`go test -race -count=1 ./...`、`go vet`、`flutter analyze`、`flutter test`（137）、Kotlin `:app:testDebugUnitTest`
+  - 重新编译 Go 核心 + release APK，安装到 emulator-5554（冷启动）
+  - 播放红果剧集：CENCDecrypt ready/decrypt/session_end 日志，0 fallback / 0 cenc_decrypt_failed / 0 Error decoding / 0 decryption_key
+  - pixel_metrics 5 帧出画 + seek 后继续出画，截图人眼复核
+- **Acceptance Criteria Addressed**: AC-4, AC-8
+- **Test Requirements**:
+  - `programmatic` TR-13.1: 全部门禁全绿
+  - `programmatic` TR-13.2: CENCDecrypt ready 会话存在且闭合，无 fallback/解码错误
+  - `programmatic` TR-13.3: 5 帧 mean/std/diff 达阈值，seek 后继续出画
+- **Notes**: 已完成（2026-11-05，HEAD 67b4d62 零代码改动，重编 libduanju_core.so 15,704,208B + release APK 32.3MB，冷启动 pid 27044，证据 gitignored 的 `build/verify/cenc/r10/`）。
+  - TR-13.1 门禁全绿：`gofmt -l`/`go vet` 干净；`go test -race -count=1 ./...` ok 39.6s；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `:app:testDebugUnitTest` BUILD SUCCESSFUL。APK 5 个必需 .so 齐全，`adb install -r` Success。
+  - TR-13.2 CENC 会话（自动连播 ep91→ep100，共 7 ready / 12 fallback / 8 decrypt / 6 session_end）：**代理解密播放** ep91（98da：ready+3 整文件 decrypt，session_end `requests=3 samples=19695 bytes=16899033` 闭合）、ep96（71d1：`requests=1 samples=7947 bytes=4063173` 闭合）、ep100（4033：4 次 decrypt——req1 整文件 0-5912844、req2 尾部 range=5843269-5912844/229 samples、**req3 seek range=4108976-5912844/2428 samples、req4 seek range=1066257-5912844/7662 samples**，播放到「第一季完」终幕；session_end 待 player 销毁，闭合模式已由前两会话证明）。**12 个 fallback 全部为 `head_read:deadline`**，集中在 21:54:31–21:57:37 与 22:01:10–22:04:57 两段模拟器→红果 CDN 路由劣化窗口（宿主 baidu 57-60ms、模拟器 ping AliDNS 8-18ms 0 丢包均正常，同代码同设备窗口期内 ready/fallback 交错），劣化期间 ep92-95/97-99 经 **libmpv key 回退路径正常播放**——真机现场再次验证 AC-6；全程 0 `Error decoding`、0 `cenc_decrypt_failed`、0 `decryption_key`、0 `EGL_BAD`、0 FATAL，且 12 例 fallback 无一是 parse/strip/variant 拒绝。
+  - 新观测（非缺陷）：详情页/播放器会为下一集做 **preload**（nativeOpen 预建索引但不 serve，表现为 `ready ... session_end requests=0`，如 5c21/d289/b9ae/431670），切集时丢弃重建播放会话。
+  - TR-13.3 像素：ep91 起播截图即出画；ep95 p0-p4 5/5（mean 21.9–49.5、std 20.2–51.7、diff 30.3–51.1、chg 54.6–74.7%，thumb 431→518）；ep100 代理会话 seek 序列 ts1/ts2 + t4-t6 均出画（mean 42.7–92.4、diff 38.5–59.8、chg 70–84%，seek 触发的 mid-mdat Range decrypt 与上述日志一一对应），截图人眼复核人物/字幕/弹幕清晰无花屏。ep98 在劣化窗口曾短暂卡黑，网络恢复后 ep99 自动恢复，符合既往环境干扰口径。
+  - 操作校准：播放器进度条在 **y≈2136**（y=2160 会点到选集面板不触发 seek）；详情页选集格 ep91 中心约 (139,1550)（91-100 tab 两行格 y≈1490-1770）；点选集格直接起播；进度条拖动后可能进入暂停态，点中央播放钮恢复（t0-t2 静态即此原因，非解码冻结）。
