@@ -198,3 +198,20 @@
   - logcat 定向捕获 `[c2.qti.hevc.decoder#407]`（Qualcomm 硬件 HEVC 解码器，共 9 行，AC-5 满足）；`EGL_BAD_ATTRIBUTE`=0、`Could not create EGL context`=0、`FATAL EXCEPTION`=0、`discarded an unknown buffer`=0。
 - **结论**：spec 的全部 AC（AC-1 至 AC-8）在当前实际本地模拟器 + 当前 USB 连接真机上再次复核通过；修复（模拟器 `vo=mediacodec_embed`+`hwdec=mediacodec`、真机 `vo=gpu`+`hwdec=auto-safe` 逐行等价）工作正常，真机硬解能力无回退。本 spec 已结项，无遗留待办；工作树保持干净。
 - 证据归档：`build/verify/bsf/r14/emu/`（frame_01–05、logcat_play.txt、metrics.txt）与 `build/verify/bsf/r14/phone/`（p_frame_01–05、p_logcat.txt、p_metrics.txt）。
+
+## Round 15（Implementation，2026-11-05）— 双端最终复核（按用户重申设备口径）
+
+- 设备口径严格按用户指令执行：模拟器只用本机 AVD（`emulator-5554`，`Medium_Phone_API_36.1`，arm64-v8a，`-gpu auto`，hardware=ranchu）；真机只用当前 USB 连接电脑的手机（HUAWEI BAL-AL00，序列号 `TVG0222711002476`，Adreno 660，hardware=qcom）。两端本轮均在线，未用任何替代设备。
+- 背景：spec 全部 Task 1–10 与 Issue 1 已于 Round 11–14 闭环 `[x]`，工作树干净，HEAD=`d5e96a1`。本轮为用户再次重申设备口径后，在**当前实际连接的本地模拟器 + USB 真机**上做端到端复核，未改动任何业务源码。
+- 设备检测确认：
+  - 模拟器 `DuanjuDevice: deviceInfo emulator=true hardware=ranchu brand=google` → 走 `vo=mediacodec_embed`+`hwdec=mediacodec` 回退路径。
+  - 真机 `DuanjuDevice: deviceInfo emulator=false hardware=qcom brand=HUAWEI` → 未走模拟器回退，默认 `vo=gpu`+`hwdec=auto-safe`。
+- **模拟器端（emulator-5554，1080x2400）**：
+  - 5 帧/10 秒像素指标：mean 52.49–67.52 / std 36.58–47.54（阈值 12/12），5/5 帧判定「出画」；帧间 mean_diff 33.90–46.61（阈值 4），chg% 65–86%，画面随时间变化；进度条 thumbX 299→314→328→343→359 单调推进。
+  - logcat：`c2.goldfish.hevc.decoder` surface 直出（mediacodec_embed 路径，72 行）；`EGL_BAD_ATTRIBUTE`=0、`Could not create EGL context`=0、`unloading dll`=0、`FATAL EXCEPTION`=0；`discarded an unknown buffer`=22（集间 reconfig 良性噪声，无组件卸载伴随，与历史一致）。黑屏根因错误归零，出画修复在当前本地模拟器上复现成功。
+- **真机端（TVG0222711002476，横屏 2790x1188）**：
+  - 6 帧像素指标：q_frame_01 为加载黑场（mean=1.04），q_frame_02–06 出画，mean 34.24–60.09 / std 34.66–55.59，帧间 mean_diff 34.23–48.27，chg% 68–73%，画面随时间变化。
+  - logcat 定向捕获 `c2.qti.hevc.decoder`（Qualcomm 硬件 HEVC 解码器，共 11 行，输出 1920x1080，AC-5 满足）；`EGL_BAD_ATTRIBUTE`=0、`FATAL EXCEPTION`=0、`discarded an unknown buffer`=0。
+- **质量门禁（全绿）**：`flutter analyze` No issues found；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137 passed；`cd native && go test ./...` ok；Kotlin JVM `./gradlew :app:testDebugUnitTest` BUILD SUCCESSFUL（EmulatorDetectorTest）。
+- **结论**：spec 的全部 AC（AC-1 至 AC-8）在当前实际本地模拟器 + 当前 USB 连接真机上再次复核通过；修复（模拟器 `vo=mediacodec_embed`+`hwdec=mediacodec`、真机 `vo=gpu`+`hwdec=auto-safe` 逐行等价）工作正常，真机硬解能力无回退。本 spec 已结项，无遗留待办；工作树保持干净。
+- 证据归档：`build/verify/bsf/r15/emu/`（frame_01–05、logcat_play.txt、metrics.txt）与 `build/verify/bsf/r15/phone/`（q_frame_01–06、logcat_play.txt、metrics.txt）。
