@@ -179,3 +179,14 @@
 - 像素：ep91 起播 p0/p1/p3/p4 **4/4 出画**（mean 48.31–104.87、std 35.9–49.2、diff 46.3–60.5、chg 76.9–86.0%，thumbX 106→527→71→103；p2 为 ep93 加载转圈过渡黑帧，header 明示第 93 集 + spinner）；受控 seek k2（66.63/48.30/thumb547，暂停态恢复后）、k3 回拖（29.44/33.82/thumb158）、k4 前拖（68.88/47.72/thumb455，ep95 特写「真要有人盯上你们」）、u0/u1 自动连播（80.80/63.44，ep99 城门骑马「门后就是偏院」）、v1 ep99 seek ~65%（60.74/48.49/thumb378）、w0 seek 后保持帧（与 v1 同帧、暂停覆盖层）全部出画。人眼复核 p0/k4/u1/w0 人物/字幕/弹幕清晰无花屏、音画同步。seek 到接近片尾会触发自动连播且可能进入暂停态（k1=ep94 暂停覆盖层，点中央播放钮恢复），均为 AGENTS.md 已记载的产品行为。
 - 文件：无生产代码改动；tasks.md（新增并关闭 Task 20，新增 Issue 1）与本文件。AGENTS.md 无需更新（所有现象均在既有分诊条目覆盖）。
 - 结论：HEAD d9d0d61 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；spec 全部任务（1–20）闭环，仅余 Issue 1 低优先级日志计数瑕疵待后续轮次处理。
+
+## Round 13
+
+- Task completed: Issue 1（session_end 汇总早于最后一笔在途 decrypt 的日志顺序竞争），TDD 修复 + 全量门禁 + 模拟器回归（Task 21）。
+- Root cause: `nativeRelease` 在 `stream.mu` 临界区内直接读原子计数打印 session_end，而在途 `nativeServe` 在写完响应体后才 Add 计数（实测可晚 17ms），汇总少计最后一笔；仅日志可读性问题，解密数据本身平衡。
+- Fix (commit 0f5ccb1, native/core/app_stream.go): `nativeStreamSession` 新增 `serveWG sync.WaitGroup`；`nativeServe` 命中会话时在 `stream.mu` 临界区内 `Add(1)`、defer `Done()`（Add 与 release 的 Wait 经同一把锁串行化，无 WaitGroup 误用）；`nativeRelease` 删会话后在锁外 goroutine 调 `emitCENCSessionEnd(3s)`——`cencSummary` 等待 WG 归零再读计数，不阻塞平台线程；超时则输出快照并追加 ` inflight=1 snapshot=1`。
+- Tests: 新增 TestCENCSessionSummaryWaitsForInFlightServe / ...SnapshotWhenInFlightStalls / TestNativeReleaseDoesNotBlockOnInFlightServe（真实阻塞 HTTP 上游，-race 验证 Add/Wait/Done 顺序），nativeRelease/cencSummary/emitCENCSessionEnd 行覆盖 100%。门禁：gofmt/vet 干净；go test -race -count=1 ./... ok 40.3s（core 56.1%）；flutter analyze No issues；flutter test 137/137；Kotlin 8/0。
+- Build/device: libduanju_core.so 15,706,832B + release APK 32,306,141B（5 个必需 .so 齐全）install Success，emulator-5554 冷启动 pid 12726，证据 build/verify/cenc/r18/。
+- 设备验证 01:34–01:38（ep99→自动连播 ep100→双向 seek→BACK）：2 ready / 6 decrypt / 2 session_end / 0 fallback。两个会话 session_end 均严格晚于同会话最后一笔 decrypt 且计数完全闭合：41b8(ep99) requests=3 samples=17091(3434+9910+3747) bytes=9395707；4e2f(ep100) requests=3 samples=28320(9440×3) bytes=17311530(5770510×3)；无 snapshot 后缀。0 cenc_decrypt_failed / 0 deadline / 0 variant 拒绝 / 0 Error decoding video / 0 Error decoding audio / 0 decryption_key / 0 EGL_BAD / 0 FATAL；c2.goldfish.hevc.decoder 活跃。
+- 像素：p0–p4 5/5 出画（mean 47.8–64.5、diff 38.9–46.5、chg 61.9–69.7%）；ep100 前拖 85% k1（diff 52.6/chg 77.6% 新场景）、回拖 k2（diff 41.7/chg 74.3%）均出画，人眼复核无花屏。
+- Next: spec 任务 1–21 + Issue 1 全部闭环，无遗留；如继续 loop，可做新的改进项或常规回归轮。

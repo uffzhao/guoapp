@@ -68,7 +68,7 @@ Dart `PlaybackLoader.load` → Go 核心返回本地代理地址（`http://127.0
 
 ## 红果 CENC 代理解密排障（spec: hongguo-cenc-proxy-decrypt）
 
-红果 MP4 为 CENC AES-CTR full-sample 加密（senc v0 flags=0、8 字节 IV、moov 在前），解密在 Go 本地代理完成（[mp4_cenc.go](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/native/core/mp4_cenc.go) 的 `parseCENCIndex`/`decryptRange`/`stripCENCBoxes`，[app_stream.go](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/native/core/app_stream.go) 的 `nativePrepareCENC`），libmpv 只收到明文 MP4、不再传 `decryption_key`；不支持的变体（subsample、moov 在后、解析失败）回退老的 libmpv key 路径。logcat tag `CENCDecrypt`：`ready tracks/samples/header_out/mdat_orig/total` 为索引就绪，`decrypt` 为按需解密计数，`session_end` 为会话汇总。
+红果 MP4 为 CENC AES-CTR full-sample 加密（senc v0 flags=0、8 字节 IV、moov 在前），解密在 Go 本地代理完成（[mp4_cenc.go](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/native/core/mp4_cenc.go) 的 `parseCENCIndex`/`decryptRange`/`stripCENCBoxes`，[app_stream.go](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/native/core/app_stream.go) 的 `nativePrepareCENC`），libmpv 只收到明文 MP4、不再传 `decryption_key`；不支持的变体（subsample、moov 在后、解析失败）回退老的 libmpv key 路径。logcat tag `CENCDecrypt`：`ready tracks/samples/header_out/mdat_orig/total` 为索引就绪，`decrypt` 为按需解密计数，`session_end` 为会话汇总。`session_end` 在 `nativeRelease` 后由独立 goroutine 等待全部在途 HTTP 请求（`serveWG`）落账再打印，时间戳必晚于同会话最后一笔 `decrypt`，requests/samples/bytes 与逐笔累计严格闭合；若超过 3s 仍有在途请求则追加 ` inflight=1 snapshot=1` 表示 teardown 快照——看到该后缀先排查卡住的上游请求。
 
 真机文件实证要点（2026-11-05 抓包，证据在 gitignored 的 `build/verify/cenc/r3/`）：
 

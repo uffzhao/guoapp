@@ -423,7 +423,7 @@
 
 ---
 
-## [ ] Issue 1: session_end 汇总行可能早于最后一个在途 decrypt 记录（日志顺序竞争）
+## [x] Issue 1: session_end 汇总行可能早于最后一个在途 decrypt 记录（日志顺序竞争）
 - **Discovered During**: Task 20
 - **Blocks Current Task**: No
 - **Description**:
@@ -431,4 +431,26 @@
   - 期望：汇总要么在所有在途请求落账后打印，要么文档明确该计数为 teardown 时刻快照。
 - **Evidence / Signals**:
   - `build/verify/cenc/r17/logcat_final.log`：session cb064b8009f6 `session_end requests=2 samples=18880 bytes=11541020` @00:59:50.698，随后 `decrypt req=3 ... cum_samples=28320 cum_bytes=17311530` @00:59:50.715；解密数据本身 3×9440/5,770,510 完全平衡。
-- **Notes**: 仅排障日志可读性问题，不影响解密正确性与播放；可在后续轮次给 session_end 汇总加 WaitGroup/计数闭合或改为快照语义并补单测。
+- **Notes**: 已修复（2026-11-06，Round 13，commit 0f5ccb1）。`nativeStreamSession` 新增 `serveWG sync.WaitGroup`：`nativeServe` 在 `stream.mu` 临界区内对命中会话 `Add(1)`（defer `Done()`），`nativeRelease` 在同一把锁内删除会话后、锁外 goroutine 调用 `emitCENCSessionEnd(3s)` → `cencSummary` 等待 WG 归零再读原子计数，保证 session_end 不早于最后一笔 decrypt 且不阻塞平台线程；超过 3s 仍有在途请求则输出快照并追加 ` inflight=1 snapshot=1`。新增 3 个单测（等待落账/超时快照/release 不阻塞在途请求，后两者含真实阻塞 HTTP 链路，-race 通过），新增函数行覆盖 100%。模拟器复验见 Task 21。
+
+---
+
+## [x] Task 21: Round 13 Issue 1 修复 + 本地模拟器回归验证（HEAD 0f5ccb1）
+- **Priority**: high
+- **Depends On**: Task 20
+- **Description**:
+  - 修复 Issue 1（session_end 汇总早于最后一笔在途 decrypt 的日志顺序竞争），TDD 先行
+  - 复跑全部质量门禁：`gofmt -l`、`go vet`、`go test -race -count=1 ./...`、`flutter analyze`、`flutter test`（137）、Kotlin `cleanTestDebugUnitTest testDebugUnitTest`
+  - 重新编译 Go 核心 + release APK，安装到 emulator-5554（冷启动）
+  - 播放红果剧集：重点验证 session_end 在同会话全部 decrypt 之后打印且计数闭合；统计 fallback / cenc_decrypt_failed / Error decoding / decryption_key / EGL_BAD
+  - pixel_metrics 多帧出画 + seek（前拖/回拖）后继续出画，截图人眼复核
+- **Acceptance Criteria Addressed**: AC-4, AC-8（NFR-4 可观测性）
+- **Test Requirements**:
+  - `programmatic` TR-21.1: 全部门禁全绿；新增 3 个单测通过、-race 无 data race、新增代码行覆盖 100%
+  - `programmatic` TR-21.2: 每个 session_end 的 requests/samples/bytes 与该会话全部 decrypt 累计一致，且时间戳不早于同会话最后一笔 decrypt；0 fallback / 0 cenc_decrypt_failed / 0 视频解码错误 / 0 decryption_key / 0 EGL_BAD
+  - `programmatic` TR-21.3: 多帧 mean/std/diff 达阈值，双向 seek 后继续出画
+- **Notes**: 已完成（2026-11-06，HEAD 0f5ccb1；重编 libduanju_core.so 15,706,832B + release APK 32,306,141B，5 个必需 .so 齐全，install Success，冷启动 pid 12726，证据 gitignored 的 `build/verify/cenc/r18/`，tag 过滤持续抓取 `cenc.log` + 最终 `logcat_final.log`）。
+  - TR-21.1 门禁全绿：`gofmt -l`/`go vet ./...` 干净；`go test -race -count=1 ./...` ok 40.3s 无 race（core 56.1%，nativeRelease/cencSummary/emitCENCSessionEnd 100%）；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin 8 tests/0 failures（XML 01:32 新鲜）。
+  - TR-21.2 设备会话 01:34–01:38（ep99 起播→自动连播 ep100→受控 seek→BACK 退出）：**2 ready / 6 decrypt / 2 session_end / 0 fallback**。ep99 `41b8ea8c25d4`（total=6,492,535 历史截断易发文件，prepare 一次 ready）3 笔 decrypt（3434+9910+3747 samples），01:35:42.765 `session_end requests=3 samples=17091 bytes=9395707` 严格晚于最后一笔 decrypt（01:34:36.827）且完全闭合；ep100 `4e2fb8d84a92` 3 笔 decrypt（9440×3=28320、5,770,510×3=17,311,530），BACK 退出后 01:38:30.928 `session_end requests=3 samples=28320 bytes=17311530` 同样晚于 req3（01:35:42.838）闭合。无 `inflight=1 snapshot=1` 快照分支（在途请求均在 3s 窗口内落账）。全程 0 `cenc_decrypt_failed`/`head_read:deadline`/`upstream_deadline`/`head_status`/`head_short_body`/`moov_or_mdat`、0 `Error decoding video`、0 `decryption_key`、0 `EGL_BAD`/`Could not create EGL`、0 FATAL/panic/SIGABRT；`Error decoding audio` 本轮 0；`c2.goldfish.hevc.decoder` 活跃。
+  - TR-21.3 像素：ep99 起播 p0–p4 **5/5 出画**（mean 47.76–64.52、std 35.62–62.29、diff 38.86–46.47、chg 61.85–69.69%，thumbX 430→537 推进后 ep99 播完自动连播 ep100 thumb 复位 48→67）；ep100 受控 seek——前拖 ~85% k1（现代军装林昭京推门新场景，diff 52.62/chg 77.59%）、回拖 ~3% k2（diff 41.74/chg 74.31%，thumbX 103）；截图人眼复核人物/字幕/弹幕清晰无花屏、音画同步；BACK 后发现页「看到第 100 集」状态正确。本轮 seek 命中 req1/req2 整文件解密后的播放器缓冲，未产生新代理 Range 行；Range 随机访问由 Go 单测（parseCENCRange/decryptRange 100%）及 Round 5/7/10/12 e2e 持续担保。
+  - 结论：HEAD 0f5ccb1 回归通过，Issue 1 关闭，AC-1–AC-8 维持满足，spec 任务 1–21 + Issue 1 全部闭环。
