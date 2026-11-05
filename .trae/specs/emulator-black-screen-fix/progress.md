@@ -110,3 +110,19 @@
 - 人眼复核：模拟器 frame_01（古装人物）与 frame_05（村中行走）为不同场景；真机 frame_01/frame_05 为不同动画场景，两端画面均随时间变化且非黑屏。
 - 操作经验：真机「立即观看」按钮首次坐标命中下方卡片，改点顶部海报进入详情；真机播放自动横屏，`pixel_metrics.py` 按比例区域自动适配不同分辨率。
 - 下一步（Round 9）：Task 6（模拟器设置页轻量提示，low，按需裁剪）→ Task 8（质量门禁 `flutter analyze`/`flutter test`/`go test` + 临时插桩回收确认 + AGENTS.md 收尾文档）。
+
+## Round 9（Implementation，2026-11-05）— Task 8：质量门禁、临时插桩回收与文档收尾完成
+
+- 设备口径按用户重申执行：模拟器只用本机 AVD，真机只用当前 USB 连接电脑的手机（本轮 Task 8 不涉及设备实测，仅门禁与文档收尾）。
+- **TR-8.1（门禁全绿）**：
+  - `flutter analyze` → `No issues found!`（6.4s）
+  - `flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` → 134 passed（含 `resolveHwdec` 6 用例：模拟器默认→`mediacodec`、真机默认→`auto-safe`、显式 hardware/software 不被覆盖、非 Android 忽略 emulator 标记；`app_device` 7 用例）
+  - `cd native && go test ./...` → `ok duanjuapp/native/core 34.796s`
+  - Kotlin JVM `cd android && JAVA_HOME=17 ./gradlew :app:testDebugUnitTest` → BUILD SUCCESSFUL（`EmulatorDetectorTest` 8/8）
+- **TR-8.2（无残留插桩）**：grep `mpvdiag|MPVLogLevel\.v|MPV_EXTRA|MPV_VO|TEMP-INSTRUMENT` 在 `lib/` 与 `android/` 零命中；代码中仅余两处生产日志：① `MainActivity.kt` 的 `Log.i("DuanjuDevice", "deviceInfo emulator=.. hardware=.. brand=..")`（Task 4 设备检测有意保留，便于真机/模拟器取证）；② `diary_service.dart` 的 `debugPrint('[Diary] ...')`（应用标准日志服务，非插桩）。`playback_handle.dart` 与 `playback_session.dart` 与 HEAD 逐字一致，无诊断级别提升。
+- **TR-8.3（AGENTS.md 四要素齐全）**：既有「模拟器视频黑屏排查」小节已覆盖 AC-8 全部四要素——① 根因一句话：libmpv `vo/gpu/opengl` 在 wid Surface 上 GLES2 EGL context 100% 失败；② 推荐启动：`-gpu auto`（默认即可，auto≡host、angle≡swiftshader 全黑，换 GPU 模式无效）；③ 回退及原因：模拟器 `vo=mediacodec_embed`+`hwdec=mediacodec` 经 MediaCodec surface 直出绕过 EGL（vo 必须构造期注入，wid=0 时 setProperty 断言崩溃；gpu-next 未编入）；④ 双端验证：`pixel_metrics.py` 视频区 mean/std/diff 阈值（12/12/4）+ 真机 logcat 硬解器名（`c2.qti.*`）。设备口径、冷启动命令、像素脚本用法、华为真机操作经验均已在 AGENTS.md。
+- **实现落地复核（最终态）**：
+  - [playback_session.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/playback_session.dart) 纯函数 `resolveHwdec(decoder, isAndroid, isIOS, isMacOS, isWindows, isEmulator)`：仅 `isAndroid && isEmulator && decoder==optimized` → `mediacodec`；真机 optimized → `auto-safe`，hardware → `mediacodec-copy`，software → `no`，与改动前逐行等价；非 Android 忽略 emulator 标记。
+  - [playback_handle.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/player/playback_handle.dart)：`emulator=true` 时 `VideoControllerConfiguration(vo: 'mediacodec_embed')` 构造期注入（main+standby 共用），真机默认 `VideoControllerConfiguration()`（vo=gpu）。
+- **spec 闭环状态**：Task 1-5、7-10 与 Issue 1 全部 `[x]`；仅剩 Task 6（low，模拟器设置页轻量提示，spec 注明「按需裁剪」）。AC-1 至 AC-8 中，AC-7（门禁）与 AC-8（文档）由本轮满足；AC-2/3/4/5 由 Task 7 双端回归满足；AC-1/6 由 Task 2/4/5 满足。
+- **下一步**：如评审认为需要，可在下一轮处理 Task 6（设置页模拟器提示文案）；否则本 spec 可结项。

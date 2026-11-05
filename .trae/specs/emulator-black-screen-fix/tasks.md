@@ -133,7 +133,11 @@
 
 ---
 
-## [ ] Task 8: 质量门禁、临时插桩回收与文档收尾
+## [x] Task 8: 质量门禁、临时插桩回收与文档收尾
+- **完成于**: Round 9（2026-11-05）。TR-8.1/8.2/8.3 全部通过。
+  - **TR-8.1（门禁全绿）**：`flutter analyze` → `No issues found!`；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` → 134 passed（含 resolveHwdec 6 用例与 app_device 7 用例）；`cd native && go test ./...` → ok；Kotlin JVM `./gradlew :app:testDebugUnitTest` → BUILD SUCCESSFUL（EmulatorDetectorTest 8/8）。
+  - **TR-8.2（无残留插桩）**：grep `mpvdiag|MPVLogLevel\.v|MPV_EXTRA|MPV_VO|TEMP-INSTRUMENT` 在 lib/ 与 android/ 零命中；仅余生产日志 `Log.i("DuanjuDevice", ...)`（设备检测，Task 4 有意保留）与 `diary_service.dart` 的 `debugPrint('[Diary] ...')`（应用标准日志服务）。
+  - **TR-8.3（AGENTS.md 四要素齐全）**：① 根因一句话——libmpv `vo/gpu/opengl` 在 wid Surface 上 GLES2 EGL context 100% 失败；② 推荐启动——`-gpu auto`（默认即可，换 GPU 模式无效）；③ 回退及原因——模拟器 `vo=mediacodec_embed`+`hwdec=mediacodec` 绕过 EGL；④ 双端验证——`pixel_metrics.py` 阈值 + 真机 logcat 硬解器名。
 - **Priority**: medium
 - **Depends On**: Task 5, Task 7
 - **Description**:
@@ -146,7 +150,7 @@
   - `programmatic` TR-8.1: `flutter analyze` 无新增问题，测试套件全绿
   - `programmatic` TR-8.2: 代码中无遗留的临时 mpv 诊断级别/硬编码实验参数
   - `human-judgment` TR-8.3: AGENTS.md 根因/启动/回退/验证四要素齐全且可独立照做
-- **Notes**: 严格遵守“仅在用户要求时提交 git”。
+- **Notes**: 严格遵守“仅在用户要求时提交 git”。本 spec 全部任务（Task 1-5,7-10）与 Issue 1 均已闭环；仅剩 Task 6（low，模拟器设置页轻量提示，按需裁剪）。
 
 ---
 
