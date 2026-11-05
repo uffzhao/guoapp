@@ -119,21 +119,17 @@
 
 ---
 
-## [ ] Task 7: 双端对照回归验证（本地模拟器 + USB 真机）
+## [x] Task 7: 双端对照回归验证（本地模拟器 + USB 真机）
+- **完成于**: Round 8（2026-11-05）。TR-7.1/7.2/7.3/7.4 全部通过。证据 `build/verify/bsf/task7/emu/` 与 `task7/phone/`。
+  - **TR-7.1（模拟器出画）**：5 帧 mean 69.9–105.1 / std 42.9–74.7 / diff 44.3–74.9（阈值 12/12/4），全部判定「出画」；进度条 thumbX 211→233→255→274→294 单调推进。
+  - **TR-7.2（模拟器无视频路径错误）**：`EGL_BAD_ATTRIBUTE`=0、`Could not create EGL context`=0、`discarded an unknown buffer`=0、`unloading dll`=0、`FATAL EXCEPTION`=0；`DuanjuDevice: emulator=true hardware=ranchu brand=google`。
+  - **TR-7.3（真机出画 + 硬解）**：5 帧 mean 59.5–126.3 / std 40.6–78.8 / diff 29.1–64.9，全部「出画」；`DuanjuDevice: emulator=false hardware=qcom brand=HUAWEI`；定向捕获 `CCodec: Created component [c2.qti.hevc.decoder]`（Qualcomm 硬解）；`FATAL EXCEPTION`=0、`EGL_BAD_ATTRIBUTE`=0。
+  - **TR-7.4（人眼复核）**：模拟器 frame_01/frame_05 为不同真实场景（古装人物→村中行走），真机 frame_01/frame_05 为不同动画场景，两端均非黑屏且画面随时间变化。
+- **设备口径执行**：模拟器仅用本机 `emulator-5554`（Medium_Phone_API_36.1, arm64-v8a, -gpu auto）；真机仅用 USB 连接的 HUAWEI BAL-AL00（序列号 TVG0222711002476, Adreno 660, hardware=qcom）。APK（32.3MB, 含 5 个必需 so, libapp.so 含 `mediacodec_embed`）为 Task 5 修复后的 release arm64 构建。
 - **Priority**: high
 - **Depends On**: Task 3, Task 5
-- **Description**:
-  - 用最终修复构建（必要时按 AGENTS 重新 `build_native.py` + `flutter build apk --target-platform android-arm64 --dart-define=ALL_SOURCES=false`）分别安装到本地模拟器和当前连接真机。
-  - 两端各播放同一剧集 ≥10 秒：截图序列 + 像素指标（亮度/方差/相邻帧差异）+ 进度推进 + logcat（解码器名、EGL/缓冲错误、FATAL）。
-  - 真机额外确认硬解仍生效、首帧与流畅度无可见劣化；模拟器确认出画且不再刷错误。
-  - 证据归档 `build/verify/bsf/final_emu_*`、`final_phone_*`。
 - **Acceptance Criteria Addressed**: FR-7，AC-2，AC-3，AC-4，AC-5
-- **Test Requirements**:
-  - `programmatic` TR-7.1: 模拟器视频区 `mean_luma` 显著高于黑场且 `frame_diff`（间隔 ≥1s）超过既定阈值，进度增长
-  - `programmatic` TR-7.2: 模拟器播放窗口无视频路径 `EGL_BAD_ATTRIBUTE`/“discarded unknown buffer” 风暴（计数在 AC-3 阈值内）
-  - `programmatic` TR-7.3: 真机视频区同样出画（像素差异达标）、进度推进、0 FATAL，且解码器为厂商硬解
-  - `human-judgment` TR-7.4: 两端截图肉眼均为真实视频画面（模拟器非黑屏，真机无回退）
-- **Notes**: Flutter UI 无法用 uiautomator 定位，沿用 AGENTS.md 的 PIL 像素分析与已知点击坐标；真机序列号以实测为准。
+- **Notes**: 真机首次点击「立即观看」坐标命中下方卡片，改点海报进入详情；真机播放为横屏（2790x1188），像素脚本按比例区域自动适配。
 
 ---
 

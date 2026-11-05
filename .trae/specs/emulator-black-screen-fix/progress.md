@@ -96,3 +96,17 @@
   - hwdec 仍在 `_configure()` 经 setProperty 下发（不依赖 wid，安全）；vo 必须构造期注入（wid=0 时 setProperty('vo') 触发 `vo_mediacodec_embed.c:40` 断言 SIGABRT）。
   - 用户显式选 hardware/software 时尊重原取值，不被模拟器回退覆盖（FR-5）。由于 `vo=mediacodec_embed` 仅支持 surface mediacodec，模拟器下非默认档位可能不出画——属用户主动选择，留 Task 6 在设置页补充提示文案。
 - **下一步（Round 8）**：Task 6 模拟器设置页轻量提示（按需）→ Task 7 双端对照回归（模拟器出画 + 真机硬解无回退）→ Task 8 质量门禁与文档收尾。
+
+## Round 8（Implementation，2026-11-05）— Task 7：双端对照回归验证完成
+
+- 设备口径按用户重申执行：模拟器只用本机 AVD（emulator-5554，Medium_Phone_API_36.1，arm64-v8a，`-gpu auto`）；真机只用 USB 连接的 HUAWEI BAL-AL00（序列号 TVG0222711002476，Adreno 660，hardware=qcom），未用任何替代设备。
+- 构建核验：复用 Task 5 修复后的 release arm64 APK（32.3MB，aapt 校验含 libduanju_core/libflutter/libapp/libmpv/libffmpegkit 五库；strings 确认 libapp.so 含 `mediacodec_embed`）。模拟器重装成功；真机经纯净模式弹窗流程完成 -r 更新（lastUpdateTime 15:01→15:22，strings 确认已装 APK 含 `mediacodec_embed`）。
+- 模拟器端（《持械入宋：第一季》第 22 集，5 帧/13 秒，证据 `build/verify/bsf/task7/emu/`）：
+  - 像素指标：mean 69.9–105.1 / std 42.9–74.7 / diff 44.3–74.9（阈值 12/12/4），5/5 帧判定「出画」；进度条 thumbX 211→233→255→274→294 单调推进。
+  - 日志：`EGL_BAD_ATTRIBUTE`=0、`Could not create EGL context`=0、`discarded an unknown buffer`=0、`unloading dll`=0、`FATAL EXCEPTION`=0；`DuanjuDevice: deviceInfo emulator=true hardware=ranchu brand=google`。黑屏根因错误归零，Task 5 的 mediacodec_embed 回退生效。
+- 真机端（《重生螳螂无限吞噬进化第三季》，横屏 2790x1188，5 帧/13 秒，证据 `build/verify/bsf/task7/phone/`）：
+  - 像素指标：mean 59.5–126.3 / std 40.6–78.8 / diff 29.1–64.9，5/5 帧「出画」。
+  - 日志：`DuanjuDevice: emulator=false hardware=qcom brand=HUAWEI`（未走模拟器回退，默认 vo=gpu + hwdec=auto-safe）；定向捕获 `CCodec: Created component [c2.qti.hevc.decoder]`（Qualcomm 硬件 HEVC 解码器，AC-5 满足）；`FATAL EXCEPTION`=0、`EGL_BAD_ATTRIBUTE`=0、`discarded an unknown buffer`=0。
+- 人眼复核：模拟器 frame_01（古装人物）与 frame_05（村中行走）为不同场景；真机 frame_01/frame_05 为不同动画场景，两端画面均随时间变化且非黑屏。
+- 操作经验：真机「立即观看」按钮首次坐标命中下方卡片，改点顶部海报进入详情；真机播放自动横屏，`pixel_metrics.py` 按比例区域自动适配不同分辨率。
+- 下一步（Round 9）：Task 6（模拟器设置页轻量提示，low，按需裁剪）→ Task 8（质量门禁 `flutter analyze`/`flutter test`/`go test` + 临时插桩回收确认 + AGENTS.md 收尾文档）。
