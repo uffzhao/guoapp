@@ -126,3 +126,15 @@
   - [playback_handle.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/player/playback_handle.dart)：`emulator=true` 时 `VideoControllerConfiguration(vo: 'mediacodec_embed')` 构造期注入（main+standby 共用），真机默认 `VideoControllerConfiguration()`（vo=gpu）。
 - **spec 闭环状态**：Task 1-5、7-10 与 Issue 1 全部 `[x]`；仅剩 Task 6（low，模拟器设置页轻量提示，spec 注明「按需裁剪」）。AC-1 至 AC-8 中，AC-7（门禁）与 AC-8（文档）由本轮满足；AC-2/3/4/5 由 Task 7 双端回归满足；AC-1/6 由 Task 2/4/5 满足。
 - **下一步**：如评审认为需要，可在下一轮处理 Task 6（设置页模拟器提示文案）；否则本 spec 可结项。
+
+## Round 10（Implementation，2026-11-05）— Task 6：模拟器设置页轻量提示完成，spec 全任务闭环
+
+- 设备口径按用户重申执行：模拟器只用本机 AVD，真机只用 USB 连接电脑的手机（Task 6 不涉及设备实测，纯 UI 文案 + 单测）。
+- **实现**：在 [settings_sections.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/settings/settings_sections.dart) 提取纯函数 `decoderSubtitle({required bool emulator})`：
+  - 真机（emulator=false）：返回原始文案 `有声音没画面或卡顿时可换兼容方式，下次打开视频时生效`，逐字未变。
+  - 模拟器（emulator=true）：在前面追加 `模拟器默认使用兼容解码以保证画面；`，不新增弹窗、不改三档选项语义、用户仍可手动切换。
+  - `_playback` 读 `AppScope.of(context).emulator` 传给解码器 `ValueTile` 的 subtitle。
+- **测试（TR-6.1/6.2）**：新建 `test/settings_sections_test.dart` 3 个用例——真机不含「模拟器」字样、模拟器含「模拟器/兼容解码」、模拟器文案为真机文案前缀（`emu.endsWith(real)` 断言真机 tail 不被改写）。
+- **门禁全绿**：`flutter analyze` No issues found；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137 passed（含 3 新增 + resolveHwdec 6 + app_device 7）；`cd native && go test ./...` ok；无插桩残留。
+- **spec 闭环状态**：Task 1-10 与 Issue 1 全部 `[x]`，AC-1 至 AC-8 全部满足。本 spec（emulator-black-screen-fix）可结项。
+- 改动文件：`lib/ui/settings/settings_sections.dart`、`test/settings_sections_test.dart`、`tasks.md`、`progress.md`。

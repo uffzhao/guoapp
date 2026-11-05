@@ -105,7 +105,12 @@
 
 ---
 
-## [ ] Task 6: 模拟器体验提示与覆盖入口（按需，轻量）
+## [x] Task 6: 模拟器体验提示与覆盖入口（按需，轻量）
+- **完成于**: Round 10（2026-11-05）。TR-6.1/6.2 全部通过。
+  - TR-6.1（文案准确、不干扰真机）：设置页「解码方式」副标题由纯函数 `decoderSubtitle({required bool emulator})` 生成；真机（emulator=false）返回原始文案 `有声音没画面或卡顿时可换兼容方式，下次打开视频时生效`，逐字未变；模拟器在前面追加 `模拟器默认使用兼容解码以保证画面；`，用户仍可手动切换三档，未新增弹窗。
+  - TR-6.2（真机不出现模拟器文案）：`test/settings_sections_test.dart` 3 个用例——真机不含「模拟器」字样、模拟器含「模拟器/兼容解码」、模拟器文案为真机文案的前缀（`endsWith` 断言真机 tail 不被改写）。
+- **改动**：[settings_sections.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/settings/settings_sections.dart) 新增 `decoderSubtitle` 纯函数；`_playback` 读 `AppScope.of(context).emulator` 并传给解码器 `ValueTile` 的 subtitle。无新增依赖、不改三档选项语义。
+- **门禁**：`flutter analyze` No issues found；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137 passed（含 3 新增）；`cd native && go test ./...` ok；无插桩残留。
 - **Priority**: low
 - **Depends On**: Task 5
 - **Description**:
@@ -115,7 +120,7 @@
 - **Test Requirements**:
   - `human-judgment` TR-6.1: 模拟器设置页说明准确且不干扰真机文案
   - `programmatic` TR-6.2: 真机上不出现该模拟器专属文案
-- **Notes**: 若实现阶段判断无必要，可在评审后裁剪本任务。
+- **Notes**: 实现阶段判断有必要落地——用户在模拟器手动切到硬解/软解时 `vo=mediacodec_embed` 可能不出画（属主动选择），轻量提示让用户理解默认兼容解码的原因。本 spec 全部任务（1-10）与 Issue 1 至此全部 `[x]` 闭环。
 
 ---
 
@@ -150,7 +155,7 @@
   - `programmatic` TR-8.1: `flutter analyze` 无新增问题，测试套件全绿
   - `programmatic` TR-8.2: 代码中无遗留的临时 mpv 诊断级别/硬编码实验参数
   - `human-judgment` TR-8.3: AGENTS.md 根因/启动/回退/验证四要素齐全且可独立照做
-- **Notes**: 严格遵守“仅在用户要求时提交 git”。本 spec 全部任务（Task 1-5,7-10）与 Issue 1 均已闭环；仅剩 Task 6（low，模拟器设置页轻量提示，按需裁剪）。
+- **Notes**: 严格遵守“仅在用户要求时提交 git”。本 spec 全部任务（Task 1-10）与 Issue 1 均已闭环（Task 6 于 Round 10 完成）。
 
 ---
 

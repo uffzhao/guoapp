@@ -51,6 +51,16 @@ const _decoders = {
   TelevisionDecoder.hardware: '硬解（兼容）',
   TelevisionDecoder.software: '软解（兼容）',
 };
+
+/// 设置页「解码方式」项的副标题。
+///
+/// 真机保持原始提示；模拟器在前面追加一行说明——默认档位已走兼容解码以保证画面，
+/// 用户仍可手动切换其他档位（属主动选择，不再自动覆盖）。
+String decoderSubtitle({required bool emulator}) {
+  const base = '有声音没画面或卡顿时可换兼容方式，下次打开视频时生效';
+  if (!emulator) return base;
+  return '模拟器默认使用兼容解码以保证画面；$base';
+}
 const _links = [
   [
     ('GitHub · 重建版', 'https://github.com/Xanerix/guoapp'),
@@ -112,6 +122,7 @@ class SettingsSection extends StatelessWidget {
   List<Widget> _playback(BuildContext context) {
     final preferences = store.playbackPreferences;
     final television = AppScope.of(context).television;
+    final emulator = AppScope.of(context).emulator;
     void savePreferences(PlaybackPreferences next) =>
         saveSetting(context, () => store.setPlaybackPreferences(next));
     return [
@@ -145,7 +156,7 @@ class SettingsSection extends StatelessWidget {
         children: [
           ValueTile<TelevisionDecoder>(
             title: '解码方式',
-            subtitle: '有声音没画面或卡顿时可换兼容方式，下次打开视频时生效',
+            subtitle: decoderSubtitle(emulator: emulator),
             options: _decoders,
             value: preferences.televisionDecoder,
             onChanged: (decoder) => savePreferences(
