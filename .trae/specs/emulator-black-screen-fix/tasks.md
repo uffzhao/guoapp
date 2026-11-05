@@ -61,9 +61,13 @@
 
 ---
 
-## [ ] Task 4: Android 模拟器检测能力
+## [x] Task 4: Android 模拟器检测能力
 - **Priority**: high
 - **Depends On**: Task 2
+- **完成（Round 6）**: TR-4.1/4.2/4.3 全部通过。
+  - TR-4.1 双端实证（release APK, 2026-11-05）：模拟器 emulator-5554（hardware=ranchu, brand=google）原生日志 `DuanjuDevice: deviceInfo emulator=true` 且 Dart Diary 显示「设备: 模拟器」；USB 真机 HUAWEI BAL-AL00（hardware=qcom, brand=HUAWEI）`DuanjuDevice: deviceInfo emulator=false`。证据 `build/verify/bsf/task4_device_detect/r6_{emu,phone}_*`。
+  - TR-4.2: `EmulatorDetectorTest` 8 个 JVM 单测全过（含两台设备真实 getprop 快照），XML tests=8 failures=0。
+  - TR-4.3: `test/app_device_test.dart` 7 个测试覆盖非 Android/缺字段/非 bool 全部回退 false；全量 flutter test 128 通过。
 - **Description**:
   - 在 [MainActivity.kt](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/android/app/src/main/kotlin/com/duanju/duanju_app/MainActivity.kt) 的 `duanju/device` → `deviceInfo` 返回中新增 `emulator` 布尔；用稳健启发式：`Build.FINGERPRINT/PRODUCT/MODEL/BRAND/DEVICE/HARDWARE/BOARD` 命中 `generic|ranchu|goldfish|sdk_gphone|sdk_google|emulator|vbox|genymotion`，或 `Build.HARDWARE in [goldfish,ranchu]`，多信号组合避免误判真机。
   - 在 [app_device.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/app_device.dart) 的 `AppDevice` 增加 `final bool emulator` 与 `detect()` 解析（缺失/异常默认 false，保证非 Android 与真机不受影响）。

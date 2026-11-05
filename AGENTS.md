@@ -40,6 +40,16 @@ adb -s emulator-5554 install -r -t build/app/outputs/flutter-apk/app-arm64-v8a-r
 adb -s emulator-5554 shell am start -n com.duanju.duanju_app/.MainActivity
 ```
 
+### USB 真机（HUAWEI BAL-AL00，序列号 TVG0222711002476）
+
+- 纯净模式拦截一切安装（`adb install` 与 `pm install` 均弹系统界面）。可后台跑 `adb -s TVG0222711002476 shell pm install -r -t /data/local/tmp/hgj.apk`（先 `adb push <apk> /data/local/tmp/hgj.apk`），再用 `uiautomator dump` 驱动弹窗（物理分辨率 **1188x2790**，勿套用模拟器坐标）：
+  1. AOSP 风险提示 →「继续安装」约 (852,2621)
+  2. AppGallery「应用未备案」→「了解风险」约 (594,2628)
+  3. 勾选「已了解此应用存在风险」约 (650,2322) →「仍然安装」约 (594,2628)
+  4. 华为帐号密码框需用户手动输入；同签名 `-r` 更新走完全流程但无需卸载（签名不同时报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，需 `adb uninstall` 后重装）
+- 该 ROM **抑制 release 应用的 Dart `debugPrint`**（logcat tag `flutter` 只见原生插件行）；原生 `android.util.Log` 自定义 tag 可读，如 `adb logcat -s DuanjuDevice:I`（设备检测输出 `deviceInfo emulator=<bool> hardware=.. brand=..`）。
+- logd 环形缓冲极小，全量 `logcat -d` 中应用日志会在十几秒内被系统噪声冲掉：取证要 `logcat -c` → 启动 → 立即 `-s <tag>:I` 落盘，不要依赖事后全量 dump。
+
 ## 校验 APK 原生库
 
 ```sh
@@ -99,4 +109,10 @@ build/verify/bsf/.venv/bin/python build/verify/bsf/pixel_metrics.py frame0.png f
 ```sh
 flutter test --dart-define=DISABLE_REMOTE_IMAGES=true
 cd native && go test -race ./...
+```
+
+Android Kotlin JVM 单测（需 JDK 17；测试报告输出在项目根 `build/app/test-results/testDebugUnitTest/`）：
+
+```sh
+cd android && JAVA_HOME="$(/usr/libexec/java_home -v 17)" ./gradlew :app:testDebugUnitTest
 ```

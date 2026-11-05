@@ -61,3 +61,22 @@
 - 收尾：临时插桩（playback_handle.dart MPVLogLevel.v+mpvdiag+MPV_VO、playback_session.dart MPV_EXTRA）已还原，`git diff` 与 HEAD 逐字一致、grep 无残留；重建非插桩 release（libapp.so strings 无 mpvdiag）并重装模拟器，冒烟 PID 稳定、0 FATAL/0 mpvdiag/0 站源错误、发现页网格正常。
 - 文档：AGENTS.md 黑屏小节新增可行方案/落地约束/gpu-next 不可用/良性噪声/spike 复跑命令；tasks.md Task 10 [x]、Task 5 前提更新、Issue 1 进展更新。
 - 下一步：Round 6 做 Task 4（Android 模拟器检测：Kotlin Build.* 启发式 + AppDevice.emulator + 单测，真机/非 Android 路径安全），随后 Task 5 按重塑方案落地正式门控修复，再进 Task 7 双端对照与 Task 8 收尾。
+
+## Round 6（Implementation，2026-11-05）— Task 4：Android 模拟器检测能力完成
+
+- 设备口径按用户指令执行：模拟器用本机 AVD（emulator-5554，Android 16，arm64-v8a，1080x2400）；真机用 USB 连接的 HUAWEI BAL-AL00（序列号 TVG0222711002476，1188x2790，hardware=qcom）。
+- 实现：
+  - 新增 [EmulatorDetector.kt](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/android/app/src/main/kotlin/com/duanju/duanju_app/EmulatorDetector.kt)：纯函数 `detectEmulator(fingerprint, product, model, brand, device, hardware, board, manufacturer)`——`Build.HARDWARE` 命中 goldfish/ranchu/ranchu64/vbox86/vbox86p 即真；否则 7 个字段中 ≥2 个命中 `generic|ranchu|goldfish|sdk_gphone|sdk_google|emulator|vbox|genymotion`（忽略大小写）才判真，单字段命中不误伤真机。
+  - [MainActivity.kt](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/android/app/src/main/kotlin/com/duanju/duanju_app/MainActivity.kt) `duanju/device` → `deviceInfo` 返回新增 `emulator` 布尔，并输出原生日志 `DuanjuDevice: deviceInfo emulator=.. hardware=.. brand=..`（为绕开华为 ROM 对 Dart 日志的抑制，见下）。
+  - Dart 链路：`AppDevice.emulator`（detect 解析，缺失/非 bool/非 Android 一律 false）→ main.dart 启动 Diary 追加「设备: 模拟器/真机」+ `_refreshDevice` 比较 → DuanjuApp → AppScope → PlaybackHandle → PlaybackSession（仅注入字段，播放行为本任务不变，Task 5 消费）。
+  - 详情页/本地下载页两个起播入口均从 AppScope 取 emulator 传入。
+- 测试与门禁（全绿）：
+  - Kotlin JVM 单测 `EmulatorDetectorTest` 8 个（含两台设备的真实 getprop 快照：ranchu/goldfish_arm64 判真，HUAWEI/qcom/BAL 判假，字段缺失判假），XML tests=8 failures=0 errors=0；命令 `cd android && JAVA_HOME=17 ./gradlew :app:testDebugUnitTest`（测试报告输出在项目根 `build/app/test-results/`，非 android/app/build）。
+  - Dart `test/app_device_test.dart` 7 个（mock MethodChannel + 非 Android 平台覆盖）；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 全量 128 通过；`flutter analyze` No issues found；`native` go test 全过。
+  - release arm64 APK（32.3MB，含 5 个必需 so）重建安装成功。
+- TR-4.1 双端实证（证据 `build/verify/bsf/task4_device_detect/`）：
+  - 模拟器：`I DuanjuDevice: deviceInfo emulator=true hardware=ranchu brand=google` + Dart `[Diary] ... 设备: 模拟器`，发现页红果网格正常，0 FATAL（r6_emu_logcat.txt / r6_emu_launch.png）。
+  - 真机：`I DuanjuDevice: deviceInfo emulator=false hardware=qcom brand=HUAWEI`，发现页正常、PID 稳定、0 FATAL（r6_phone_duanjudevice.txt / r6_phone_launch.png）。
+- 华为真机经验（已入 AGENTS.md）：① 纯净模式拦截一切安装，链路为 AOSP「继续安装」(852,2621) → AppGallery 未备案页「了解风险」(594,2628) → 勾选「已了解此应用存在风险」(650,2322) →「仍然安装」(594,2628) → 华为帐号密码（需用户输入）；同签名 -r 更新仍走该流程但无需卸载。② 该 ROM 抑制 release 应用的 Dart `debugPrint`（tag=flutter 只见原生插件行），但自定义 tag 的 `android.util.Log.i` 可用 `adb logcat -s DuanjuDevice:I` 读到。③ logd 环形缓冲极小、噪声大，全量 dump 时应用日志会很快被冲掉，证据须启动后立即按 tag 过滤落盘。④ 真机物理分辨率 1188x2790，模拟器坐标不可直接套用。
+- 文档：tasks.md Task 4 标记 [x] 并附 TR 证据索引；AGENTS.md 补充 Kotlin 单测命令、华为安装/日志/分辨率操作经验。
+- 下一步（Round 7）：Task 5——仅在 `Platform.isAndroid && device.emulator == true && 用户偏好==默认` 时，在 `VideoController` 构造期经 `VideoControllerConfiguration(vo: 'mediacodec_embed', hwdec: 'mediacodec')` 落地出画组合（严禁 wid=0 时提前 setProperty）；真机路径逐行等价；显式软解/硬解偏好必须尊重。随后 Task 7 双端回归、Task 8 收尾。
