@@ -502,3 +502,27 @@
   - `Error decoding audio` 1367 条**严格集中在单个切集窗口 02:12:19.278–02:12:23.296**（~293/s×4s，ep91→ep92/93 连播 teardown 风暴，c8b58d end 02:12:19.203 与 f9f457 ready 02:12:19.808 之间）；窗口后约 15 分钟、含两组受控 seek 与 13 个后续会话零新增，0 视频错误、截图无花屏——符合 AGENTS.md reconfig 良性噪声判据。
   - TR-23.3 像素：ep91 起播 p0–p4 **5/5 出画**（mean 63.25–93.96、std 41.73–51.58、diff 39.25–53.82、chg 67.59–81.27%、thumbX 82→319 连续推进）；ep93 seek 组 k1–k4 4/4（前拖 thumbX 319→499≈80% k1 夜戏棺木铺、恢复 k2，回拖→82≈10% k3 林昭京特写/k4 thumb115 重新推进）；ep97 seek 组 s1–s3 3/3（前拖 51→488≈80% 茶桌三人、回拖→136≈20% 烛桌、恢复→159）；ep100 w0 近片尾出画（mean 42.61/diff 34.22/chg 68.75%/thumb547）。截图人眼复核 k1/k3/s1/s2/w0 人物/字幕/弹幕清晰无花屏、音画同步。受控 seek 多命中整文件解密后的播放器缓冲（与 Round 8/9/14 同机制），mid-mdat 随机访问由本轮切集重建会话两笔（273/212 samples，范围与 Round 10/11/12 同型）、两笔自然 tail（229 samples）及 Go 单测（parseCENCRange/decryptRange 100%）持续担保。
   - 结论：HEAD 413906d 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；spec 任务 1–23 全部闭环，无遗留问题。
+
+---
+
+## [x] Task 24: Round 16 本地模拟器回归验证（全新会话复验 HEAD f5031e2）
+- **Priority**: high
+- **Depends On**: Task 23
+- **Description**:
+  - 全新会话对 HEAD f5031e2（相对 413906d 仅 progress/tasks 文档改动、零生产代码变更预期）做完整回归
+  - 复跑全部质量门禁：`gofmt -l`、`go vet`、`go test -race -count=1 ./...`、`flutter analyze`、`flutter test`（137）、Kotlin `cleanTestDebugUnitTest testDebugUnitTest`
+  - 重新编译 Go 核心 + release APK，安装到 emulator-5554（冷启动）
+  - 播放红果剧集：CENCDecrypt ready/decrypt/session_end 日志，复核 session_end 闭合同序（Issue 1 修复持续有效）；统计 fallback / cenc_decrypt_failed / Error decoding / decryption_key / EGL_BAD
+  - pixel_metrics 多帧出画 + seek（前拖/回拖）后继续出画，截图人眼复核
+- **Acceptance Criteria Addressed**: AC-4, AC-8
+- **Test Requirements**:
+  - `programmatic` TR-24.1: 全部门禁全绿
+  - `programmatic` TR-24.2: CENCDecrypt 代理会话存在且闭合（session_end 晚于最后一笔 decrypt 且计数一致，无 `inflight=1 snapshot=1`），fallback 仅网络类（无 parse/strip/variant 拒绝），0 cenc_decrypt_failed / 0 视频解码错误 / 0 decryption_key / 0 EGL_BAD
+  - `programmatic` TR-24.3: 多帧 mean/std/diff 达阈值，双向 seek 后继续出画
+- **Notes**: 已完成（2026-11-06，HEAD f5031e2 零代码改动，`git diff 413906d..HEAD` 仅 progress/tasks 两个文档；重编 libduanju_core.so 15,706,832B 02:36 + release APK 32,306,129B，5 个必需 .so 齐全，install Success，冷启动 pid 15846，证据 gitignored 的 `build/verify/cenc/r21/`，最终 dump `logcat_final.log` 12,415 行）。
+  - TR-24.1 门禁全绿：`gofmt -l`/`go vet ./...` 干净；`go test -race -count=1 ./...` ok 40.4s 无 race（core）；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `cleanTestDebugUnitTest testDebugUnitTest` BUILD SUCCESSFUL，8 tests/0 failures（XML 02:35 新鲜）。
+  - TR-24.2 设备会话 02:37–02:59（约 22 分钟；进详情页自动起播 ep100 → 选集格起播 ep91 → 前拖 85%/回拖/连播 ep91→ep100 → ep100 重播走至终幕卡）：CENCDecrypt 合计 **17 ready / 26 decrypt / 17 session_end / 0 fallback**。**12 个在服会话全部 samples/bytes 平衡闭合**（脚本逐会话核对 reqMatch/bal/endAfterDec 全 OK，0 个 `inflight=1 snapshot=1`）：5ce388（详情页自动 ep100）3/28,320/17,311,530；b1dd（ep91）3/19,695/16,899,033；ea4b 3/16,710/13,552,047；2478 3（**mid-mdat `3488102-3658208/273 samples`**+全量+tail 585）/6,611/4,061,798；140b 2（**用户 seek `2171166-2259704/233 samples`**+全量）/5,986/2,260,847；12ae 3/24,726/10,285,782；7dca 2（**切集重建 `4020897-4100886/212 samples`**+全量）/7,762/4,066,673；c39e 1/7,947/4,063,173；a4e2 2（自然 tail `2926925-3064848/229 samples`）/7,024/3,099,809；d78b（ep99，total=6,492,535 历史截断易发文件，prepare 一次 ready）1/9,910/6,263,569；5445（ep100）2（tail `5843269-5912844/229 samples`+全量）/9,669/5,840,085；b38d（ep100 重播）1/9,440/5,770,510。5 个 `requests=0` 为下一集 preload 丢弃（b426/9813/d587/29c1/398396）。**所有 session_end 时间戳严格晚于同会话最后一笔 decrypt 且 requests/samples/bytes 一致**——Issue 1 serveWG 闭合同序持续有效。
+  - **本轮网络全程干净**：0 `cenc_decrypt_failed`、0 CENC fallback、0 `head_read:deadline`/`upstream_deadline`/`head_status`/`head_short_body`；0 parse/strip/variant 拒绝（`moov_or_mdat` 0）；全程 0 `Error decoding video`、0 `decryption_key`/demuxer-lavf key、0 `EGL_BAD`/`Could not create EGL`、0 FATAL/SIGABRT/panic/`vo=gpu-next`；`c2.goldfish.hevc.decoder` 336 行活跃。全日志 7 处 "fallback" 字样均与 App 无关（6 条系统 WindowManager pid 668 启动噪声、1 条 bsjy pid 16301 其他进程）；BAD_INDEX/discarded 280 行为已知 reconfig 良性噪声。
+  - `Error decoding audio` 1345 条**严格集中在单个切集秒级窗口 02:39:48–02:39:52**（293/293/293/293/173，ep91 前拖 85% 后快速触底连播 ep92 的 teardown 风暴）；窗口后约 20 分钟、含双向受控 seek、ep92→ep100 全部 11 个后续代理会话零新增，0 视频错误、截图无花屏——符合 AGENTS.md reconfig 良性噪声判据。
+  - TR-24.3 像素：ep91 起播 p0–p4 **5/5 出画**（mean 78.09–114.47、std 47.07–59.77、diff 48.01–62.82、chg 76.02–86.55%，thumbX 94→472 连续推进）；受控双向 seek s1（回拖 thumbX 141≈15%，mean 27.02）→s2（前拖 thumbX 443≈80% ep95，mean 42.56）→s3（回拖 thumbX 146）→s4（恢复推进 thumbX 166，diff 24.97/chg 52.38%）全部出画；ep100 w1（85%）/w2（「秦州馆子」章节卡）/w3 终幕卡「第一季完·第二季即将上线·敬请关注」（mean 15.46/std 49.38/diff 66.25/chg 94.36%，实时弹幕在飞）。人眼复核 p0/s2/s4/w2/w3 人物/字幕/弹幕清晰无花屏、音画同步。用户 seek 多命中整文件解密后的播放器缓冲，mid-mdat 随机访问另由本轮三笔 seek/tail Range（273/233/212/229 samples）及 Go 单测（parseCENCRange/decryptRange 100% 覆盖）持续担保。
+  - 结论：HEAD f5031e2 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；spec 任务 1–24 全部闭环，无遗留问题。
