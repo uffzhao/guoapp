@@ -298,3 +298,26 @@
   - 新观察（非缺陷，已写入 AGENTS.md 分诊条目）：出现 3933 条 `Error decoding audio`（Flutter Diary），**严格集中在两个切集瞬间** 23:00:20–24 与 23:03:19–27（前者为劣化窗口恢复后首集打开、后者叠加用户 seek 连按），伴随 AudioTrack/视频解码器 teardown-recreate 风暴；23:03:28 之后约 12 分钟、11+ 个干净代理会话（含 23:12:46 受控 seek）**零新增**，AudioTrack 持续投递数百万帧，视频全程 0 错误、画面无花屏——判定为切集/seek 竞态的 reconfig 良性噪声，非代理明文损坏（对照 Round 2 IV 错误时视频花屏+音频错误持续不断）。
   - TR-15.3 像素：代理会话 q0–q2 3/3 出画（mean 88.5–96.2、std 67.5–69.6、diff 37–62、chg 55–76%，thumbX 189→223）；seek 组 k0→k1（ep88 7%→78%，diff 77.3、chg 86.1%、thumbX 331→451）、k2→k3（ep90 35%→85%，diff 53.5、chg 76.3%、thumbX 222→493）、s1→s2（thumbX 493→75 回拖，diff 82、chg 88.5%）；ep99 u0/u1 出画（thumbX 180→197，u1 mean 80/diff 51.8）；起播阶段 p2–p4 三帧 3/3 出画（p5/p6 全黑为片尾切集过渡）；ep100 终幕末帧人物特写清晰。截图人眼复核人物/字幕/弹幕清晰无花屏。
   - 结论：HEAD 7d6fa17 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；无遗留代码问题，spec 全部任务（1–15）闭环。
+
+---
+
+## [x] Task 16: Round 8 本地模拟器回归验证（全新会话复验 HEAD c72805b）
+- **Priority**: high
+- **Depends On**: Task 15
+- **Description**:
+  - 全新会话对 HEAD c72805b（工作树干净、零代码改动预期）做完整回归
+  - 复跑全部质量门禁：`gofmt -l`、`go vet`、`go test -race -count=1 ./...`、`flutter analyze`、`flutter test`（137）、Kotlin `cleanTestDebugUnitTest testDebugUnitTest`
+  - 重新编译 Go 核心 + release APK，安装到 emulator-5554（冷启动）
+  - 播放红果剧集：CENCDecrypt ready/decrypt/session_end 日志，统计 fallback / cenc_decrypt_failed / Error decoding / decryption_key / EGL_BAD
+  - pixel_metrics 多帧出画 + seek 后继续出画，截图人眼复核
+- **Acceptance Criteria Addressed**: AC-4, AC-8
+- **Test Requirements**:
+  - `programmatic` TR-16.1: 全部门禁全绿
+  - `programmatic` TR-16.2: CENCDecrypt 代理会话存在且闭合，fallback 仅网络类（无 parse/strip/variant 拒绝），0 cenc_decrypt_failed / 0 视频解码错误 / 0 decryption_key / 0 EGL_BAD
+  - `programmatic` TR-16.3: 多帧 mean/std/diff 达阈值，seek 后继续出画
+- **Notes**: 已完成（2026-11-05，HEAD c72805b 零代码改动，重编 libduanju_core.so 15,704,208B + release APK 32.3MB，5 个必需 .so 齐全，install Success，冷启动 pid 5866，证据 gitignored 的 `build/verify/cenc/r13/`）。
+  - TR-16.1 门禁全绿：`gofmt -l`/`go vet ./...` 干净；`go test -race -count=1 ./...` ok 39.6s 无 race；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `cleanTestDebugUnitTest testDebugUnitTest` 8 tests/0 failures（XML 23:22 新鲜）。
+  - TR-16.2 设备会话 23:24–23:36（约 12 分钟，ep61 手动起播，ep65/ep67 受控 seek，自动连播至 ep73；含详情页 ep100 preload 会话）：CENCDecrypt 合计 **19 ready / 24 decrypt / 17 session_end**。**11 个代理播放会话全部 samples/bytes 平衡闭合**（requests=1–3，如 ep61 a069 requests=1/4,130,645B、993d requests=3/18,902,445B、8b1e requests=3/17,311,530B）；6 个 requests=0 为下一集 preload 丢弃，2 个会话在役（播放+下一集 preload）。**全程 0 fallback、0 `cenc_decrypt_failed`、0 `head_read:deadline`/`upstream_deadline`/`head_status`——本轮模拟器→红果 CDN 链路全程干净，无一次网络劣化**；0 parse/strip/variant 拒绝；0 `Error decoding video`、0 `decryption_key`、0 `EGL_BAD`/`Could not create EGL`、0 FATAL；`c2.goldfish.hevc.decoder` 340 行活跃。自然 Range 请求 1 例（264f req1 tail `5482661-5580002/117 samples`，libmpv 尾部探测后 req2 全量）。
+  - `Error decoding audio` 1713 条严格集中在两个切集秒级窗口（23:26:18–22 共 1351 条：ep61 seek 到 85% 触发 ep61→62→63 快速连播 teardown 风暴；23:32:17–18 共 362 条：自动连播切集），与 AGENTS.md 记载的 reconfig 良性噪声判据完全吻合（切集外约 10 分钟、10+ 干净代理会话零新增，0 视频错误、截图无花屏）。
+  - TR-16.3 像素：ep61 起播 p0–p4 **5/5 出画**（mean 38.8–48.2、std 29.7–40.1、diff 18.8–37.6、chg 46–76%，thumbX 338→409）；ep67 q0–q4 5/5（mean 39.5–59.2、diff 29.7–34.8、chg 67.5–72.5%，thumbX 214→292）；seek 组——ep65 前拖至 ~70%（k2 三人营地新场景出画，命中全量解密缓冲无新 Range）、ep67 回拖至开头 s1/s2（mean 40.6/61.2、diff 47.9、chg 85%、thumbX 126→147 重新推进）；ep72 片尾过渡卡纯黑（进度 100%，既往轮次已定性的切集过渡态），ep73 u1/u2 起播即出画（mean 63.5/131.3、diff 84.5、chg 92.7%，城门马队场景）。截图人眼复核人物/字幕/弹幕清晰无花屏。
+  - 如实记录：本轮用户 seek 均命中 req1 整文件解密后的播放器缓冲（每集 3–7.4MB，整文件一次 serve），未产生用户触发的 mid-mdat Range decrypt 行；Range 随机访问由 Go 单测（TR-12.1/12.2 100% 覆盖）、自然 tail Range（264f）及 Round 5/7 e2e 持续担保。结论：HEAD c72805b 在全新会话重建包上回归通过，AC-1–AC-8 维持满足。
