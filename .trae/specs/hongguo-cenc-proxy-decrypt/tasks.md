@@ -371,3 +371,27 @@
   - TR-18.3 像素：ep88 起播 p0–p4 **5/5 出画**（mean 76.3–147.3、std 44.1–62.9、diff 57.0–91.4、chg 79.6–93.0%，thumbX 194→280 连续推进）；seek 组 k1–k4 4/4（80% 前拖触切集到 ep93 再回拖，mean 29.9–91.3、diff 25.2–75.8、thumbX 366→488→513→136→160）；ep99 s1/s2（thumb 215→370→386，城门骑马→室内茶桌新场景，chg 74.6/54.0%）与 v1/v2（thumb 148→346→360）均出画；ep100 w0 出画（mean 53.7）、w1 终幕卡「第一季完·第二季即将上线」完整（黑底白字 mean 15.5/std 49.4/diff 56.2/chg 89.5%）。截图人眼复核 p2/k2/s1/v1/w0/w1 人物/字幕/弹幕清晰无花屏、音画同步。
   - 取证注意：后台重定向 `adb logcat > file` 落盘有约 1–2 分钟延迟，最终以 force-stop 后 `adb logcat -d` 全量 dump（`logcat_final.log`，10,979 行）为准。
   - 结论：HEAD eb63e92 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；无遗留代码问题，spec 全部任务（1–18）闭环。
+
+---
+
+## [x] Task 19: Round 11 本地模拟器回归验证（全新会话复验 HEAD a86180b）
+- **Priority**: high
+- **Depends On**: Task 18
+- **Description**:
+  - 全新会话对 HEAD a86180b（相对 eb63e92 仅 progress/tasks 文档改动、零生产代码变更预期）做完整回归
+  - 复跑全部质量门禁：`gofmt -l`、`go vet`、`go test -race -count=1 ./...`、`flutter analyze`、`flutter test`（137）、Kotlin `cleanTestDebugUnitTest testDebugUnitTest`
+  - 重新编译 Go 核心 + release APK，安装到 emulator-5554（冷启动）
+  - 播放红果剧集：CENCDecrypt ready/decrypt/session_end 日志，统计 fallback / cenc_decrypt_failed / Error decoding / decryption_key / EGL_BAD
+  - pixel_metrics 多帧出画 + seek 后继续出画，截图人眼复核
+- **Acceptance Criteria Addressed**: AC-4, AC-8
+- **Test Requirements**:
+  - `programmatic` TR-19.1: 全部门禁全绿
+  - `programmatic` TR-19.2: CENCDecrypt 代理会话存在且闭合，fallback 仅网络类（无 parse/strip/variant 拒绝），0 cenc_decrypt_failed / 0 视频解码错误 / 0 decryption_key / 0 EGL_BAD
+  - `programmatic` TR-19.3: 多帧 mean/std/diff 达阈值，seek 后继续出画
+- **Notes**: 已完成（2026-11-06，HEAD a86180b 零代码改动，`git diff eb63e92..HEAD` 仅 progress/tasks 两个文档；重编 libduanju_core.so 15,704,208B 00:30 + release APK 32.3MB，5 个必需 .so 齐全，install Success，冷启动 pid 9872，证据 gitignored 的 `build/verify/cenc/r16/`，最终 dump `logcat_final.log` 9,883 行）。
+  - TR-19.1 门禁全绿：`gofmt -l`/`go vet ./...` 干净；`go test -race -count=1 ./...` ok 39.97s 无 race（core）；`flutter analyze` No issues；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 137/137；Kotlin `cleanTestDebugUnitTest testDebugUnitTest` BUILD SUCCESSFUL，8 tests/0 failures（XML 00:29 新鲜）。
+  - TR-19.2 设备会话 00:31–00:49（约 18 分钟，ep91 手动起播，4 次受控 seek，自动连播 ep91→ep100 终幕卡，含终幕后手动重播 ep100）：CENCDecrypt 合计 **16 ready / 21 decrypt / 15 session_end / 0 fallback**。**11 个在服代理会话全部 samples/bytes 平衡**：ep91 `e2e02d` requests=3/19,695 samples/16,899,033B、ep92 `1eb85d` 2/11,140/9,034,698B、ep93 `32af` 3/6,611/4,061,798B（req2 `3488102-3658208/273 samples` + req3 `3337330-3658208/585 samples`）、`b47d` 1/8,242/3,428,594B、`0b4a` 2（**req1 即 mid-mdat Range `4020897-4100886/212 samples`**，与 Round 10 seek 跨切集同型同范围，后接 req2 全量）/7,762/4,066,673B、`bfb7` 1/7,947/4,063,173B、`614a` 2（tail `2926925-3064848/229 samples`）/7,024/3,099,809B、ep99 `4f37`（total=6,492,535 历史截断易发文件，本次 prepare 一次 ready）1/9,910/6,263,569B、ep100 `43ba` 2（tail `5843269-5912844/229 samples`）/9,669/5,840,085B、ep100 重播 `9da0` 1/9,440/5,770,510B（force-stop 时在终幕卡、player 存活未闭合，预期）；详情页当前集预取 `b238`（ep100 文件）3/28,320/17,311,530B。5 个 `requests=0` 为下一集 preload 丢弃（b21eb/29b8/7acc/b584/ba108）。
+  - **本轮网络全程干净**：0 CENC fallback（全日志 6 条 "fallback" 字样均为系统 WindowManager `display-area-from-default-fallback` 噪声）、0 `cenc_decrypt_failed`、0 `head_read:deadline`/`upstream_deadline`/`head_status`/`head_short_body`；0 parse/strip/variant 拒绝（`moov_or_mdat` 0）；全程 0 `Error decoding video`、0 `decryption_key`、0 `EGL_BAD`/`Could not create EGL`/`vo=gpu-next`、0 FATAL/SIGABRT/panic；`c2.goldfish.hevc.decoder` 284 行活跃。
+  - `Error decoding audio` 1222 条严格集中在单个切集秒级窗口 00:34:02–06（293/s×4 秒 + 50，ep91 seek 交互后首次自动连播切集），窗口后约 15 分钟、含 4 次受控 seek 与 ep92→ep100 全部代理会话零新增，0 视频错误、截图无花屏——符合 AGENTS.md reconfig 良性噪声判据。
+  - TR-19.3 像素：ep91 起播 p0–p4 **5/5 出画**（mean 65.17–93.18、std 46.43–50.36、diff 47.82–54.68、chg 73.27–82.30%，thumbX 84→273→309→346→382 连续推进）；受控 seek 4/4——ep91 前拖 70% k1（thumbX 444，mean 91.68/diff 64.34/chg 88.43%）、回拖 30% k2（thumbX 228，80.87/42.81/72.16%）、ep95 前拖 ~80% k3（thumbX 464，69.75/54.20/79.48%，特写「靠你一把枪也未必顶得住」）、回拖 ~10% k4（thumbX 112，34.19/46.81/69.84%）；ep100 重播 w1 出画（65.35/58.49/41.97/66.40%），w2 终幕卡「第一季完·第二季即将上线·敬请关注」完整（黑底白字 mean 15.46/std 49.38/diff 66.02/chg 93.71%，实时弹幕在飞）。集内 seek 命中 req1 整文件解密后的播放器缓冲（与 Round 8/9 同机制），用户 seek 随机访问由 Go 单测（parseCENCRange/decryptRange 100% 覆盖）、本轮 `0b4a` mid-mdat Range 及 Round 5/7/10 e2e 持续担保。人眼复核 p0/k3/now4/w1/w2 人物/字幕/弹幕清晰无花屏、音画同步。
+  - 结论：HEAD a86180b 在全新会话重建包上回归通过，AC-1–AC-8 维持满足；无遗留代码问题，spec 全部任务（1–19）闭环。
