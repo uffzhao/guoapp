@@ -14,6 +14,8 @@ export PATH="$HOME/flutter/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdlin
 - Flutter 3.47.9、Go 1.27.0、NDK 28.2.13676358、Android SDK 36、JDK 17
 - 模拟器：emulator-5554（Android 16，arm64-v8a，1080x2400）
 
+> 工具链门控：若 `/usr/bin/git` 或 `/usr/bin/python3` 报「You have not agreed to the Xcode license agreements」（系统后台更新 CLT 后常见，勿用 sudo 交互处理），git 改用 `/opt/homebrew/bin/git`，Python/PIL 用 `build/verify/bsf/.venv`。
+
 ## 构建（红果鉴，ALL_SOURCES=false）
 
 **关键**：必须先编译 Go 原生核心，再构建 APK，否则 APK 缺失 `libduanju_core.so`，启动必崩。
@@ -52,7 +54,15 @@ Dart `PlaybackLoader.load` → Go 核心返回本地代理地址（`http://127.0
 - 进度条持续推进
 - 弹幕文本刷新
 - logcat 中 `c2.*.decoder` 硬件解码活跃
-- 注意：模拟器 goldfish 解码器可能有 `EGL_BAD_ATTRIBUTE` 渲染告警，画面可能黑屏但播放实际在进行。
+- 注意：模拟器 goldfish 解码器会触发 `EGL_BAD_ATTRIBUTE` 渲染告警，画面黑屏但播放实际在进行（详见下节）。
+
+## 模拟器视频黑屏排查（spec: emulator-black-screen-fix）
+
+- 现象：本机模拟器（`Medium_Phone_API_36.1`，gpu=auto）播放时进度/弹幕/音频正常，视频区纯黑；真机（USB 连接的 BAL-AL00）正常。
+- 已确认基线（证据：`build/verify/bsf/`）：goldfish HEVC 软解建面成功（`setSurfaceSize 1080 1920`）后立即 `MediaCodec discarded an unknown buffer` → 组件卸载 → `GFXSTREAM egl.cpp EGL_BAD_ATTRIBUTE`；像素量化视频区 `mean/std/diff 全为 0` 而进度条持续推进。
+- 根因（待 Task 2 对照矩阵最终锁定）：故障隔离在「goldfish 解码输出 → libmpv EGL/外部纹理」互操作，非网络/解码逻辑/业务问题。
+- 处置杠杆：A) 模拟器冷启动换 `-gpu host|angle_indirect|swiftshader_indirect`（零代码）；B) 模拟器下 hwdec 由 `auto-safe` 回退 `mediacodec-copy`/`no`（应用内，严格门控、尊重用户手动选择）。最终结论与矩阵表见 `build/verify/bsf/matrix.md`（Task 2 产出）。
+- 设备口径：模拟器只用本机 AVD，真机只用当前 USB 连接手机（序列号以 `adb devices` 实测为准）。
 
 ## UI 交互（adb input tap 坐标定位）
 
@@ -69,6 +79,12 @@ pixels = img.load()
 已知坐标（1080x2400 分辨率）：
 - 发现页「继续第 N 集」按钮：约 (620, 827)
 - 详情页「继续播放·第 N 集」按钮：约 (623, 2226)
+
+像素分析环境：若 `/usr/bin/python3` 被 Xcode license 门控拦截，使用 `build/verify/bsf/.venv`（uv 创建，已装 Pillow）；脚本 `build/verify/bsf/pixel_metrics.py` 输出视频区 mean/std/帧间差与进度条滑块位置：
+
+```sh
+build/verify/bsf/.venv/bin/python build/verify/bsf/pixel_metrics.py frame0.png frame1.png
+```
 
 ## 测试
 

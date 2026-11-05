@@ -1,0 +1,28 @@
+# Progress - 模拟器视频黑屏根因定位与跨端修复
+
+## Round 1（Spec Phase，2026-11-05）
+
+- 产出规划文档：spec.md、tasks.md（目录 `.trae/specs/emulator-black-screen-fix/`），未改动任何业务源码。
+- 用户诉求与设备口径：解释“模拟器播放黑屏、真机正常”的原因并修复；模拟器只用本机模拟器，真机只用当前 USB 连接电脑的手机。
+- 关键代码勘察：
+  - 播放链路 media_kit 1.2.6 / media_kit_video 2.0.1（libmpv `vo=gpu`，经 Surface/wid 上屏到 Flutter 外部纹理）。
+  - `lib/playback_session.dart:430-466` `_configure()`：Android 默认 `televisionDecoder=optimized` → `hwdec=auto-safe`；已存在 `mediacodec-copy`（硬解兼容）与 `no`（软解）两档。
+  - `MainActivity.kt` 的 `duanju/device` 通道 `deviceInfo` 现仅返回 `{television,version}`，可扩展 `emulator`；已有 `compatibleRendering`（`--enable-impeller=false`）兼容开关先例。
+  - `lib/app_device.dart` `AppDevice.detect()` 是模拟器标记的贯通点；设置页已有三档解码器 UI。
+- 根因（有日志支撑，实现阶段用矩阵最终确认）：模拟器 gfxstream 虚拟 GPU + goldfish 软解 HEVC，在默认 hwdec 的解码输出→libmpv EGL/外部纹理互操作上失败。证据：`c2.goldfish.hevc.decoder` 运行、`VideoOutputManager.setSurfaceSize 1080 1920`/`wid=15398`、反复 `MediaCodec discarded an unknown buffer`、goldfish 组件卸载、`GFXSTREAM egl.cpp 0x3004 EGL_BAD_ATTRIBUTE`（归档日志 68 次）；而进度/弹幕/音频/Flutter UI 全部正常。真机 Adreno 660 的 EGL/MediaCodec Surface 互操作完整，故正常出画。
+- 两个独立处置杠杆：A) 模拟器 `-gpu host/angle_indirect/swiftshader_indirect`（零代码）；B) 模拟器下把 hwdec 默认回退为 `no`/`mediacodec-copy`（应用内，严格门控、尊重用户手动选择）。
+- 环境事实：AVD `Medium_Phone_API_36.1`（android-36.1 playstore arm64-v8a，`hw.gpu.mode=auto`）当前关机；当前在线真机序列号 `TVG0222711002476`（BAL-AL00，Adreno 660，GLES 3.2）。早前会话出现过 GRL-AL10，实现阶段以实测 `adb devices` 为准。
+- 关键决策：优先零代码环境方案，证据不足才加模拟器专用应用回退；真机路径必须逐行等价、保持硬解；出画判定改用客观像素指标（亮度/方差/相邻帧差异）+ 截图复核。
+- 开放问题（Task 2 矩阵回答）：单改 hwdec 是否即可出画，还是必须同时换 `-gpu`；各 GPU 模式在 Apple Silicon 的可用性与帧率；软解性能下限与是否需降清晰度。
+- 下一步：进入 Implementation Phase，从 Task 1 环境/基线核验起步，先跑 Task 2 GPU×hwdec 对照矩阵，再决定 Task 3（环境方案）与 Task 4/5（模拟器检测+回退）的最终组合，并做 Task 7 双端回归。
+
+## Round 2（Implementation，2026-11-05）— Task 1 完成：环境与黑屏基线核验
+
+- 设备口径按用户重申执行：模拟器只用本机 AVD `Medium_Phone_API_36.1`（emulator-5554），真机只用 USB 连接手机（本轮序列号 TVG0222711002476，HUAWEI BAL-AL00 / Adreno 660），未用任何替代设备。
+- 环境核验：双端同时在线；AVD 配置实测 `hw.gpu.enabled=yes / hw.gpu.mode=auto`、arm64-v8a、android-36.1 playstore；宿主机渲染器为 Apple M4 Pro 的 Emulator OpenGL ES Translator（gfxstream）。APK（32MB）经 aapt 校验含 libduanju_core/libflutter/libapp/libmpv/libffmpegkit 五库；`libduanju_core.so` 15.6MB 在位。
+- 基线复现（现有 release 构建，未改业务代码）：《持械入宋：第一季》第 12 集 HEVC 1080x1920。logcat 失效序列与 R20 同构——`c2.goldfish.hevc.decoder` 建立 → `VideoOutputManager.setSurfaceSize 1080 1920/onSurfaceAvailable/VideoOutput.Resize` → 4 次 `MediaCodec discarded an unknown buffer` → goldfish 组件 `unloading dll` → 渲染线程 `GFXSTREAM egl.cpp(1722) 0x3004 EGL_BAD_ATTRIBUTE`×2；0 FATAL、0 站源版本错误；PID 3900 稳定。
+- 像素量化（新建可复用脚本 `build/verify/bsf/pixel_metrics.py`，中央视频区 box=(75,600,1004,1992)）：6 帧（每 2 秒）`mean_luma=0.00/std=0.00/frame_diff=0.00`，视频区纯黑且零变化；进度条滑块 x 195→205→213→221→231→241 单调推进，弹幕滚动、音频日志 749 行——黑屏被客观量化，播放确实进行。
+- 运维插曲：`/usr/bin/python3` 与 `/usr/bin/git`（Xcode CLT shim）本轮会话中途被 license 门控拦截（疑似后台 CLT/Xcode 更新）；改用 uv 隔离环境 `build/verify/bsf/.venv`（Python 3.12 + Pillow 13）与 `/opt/homebrew/bin/git`（2.53.0）绕过，回退路径均写入 AGENTS.md。提交用 Homebrew git 完成。
+- 文档：AGENTS.md 新增「模拟器视频黑屏排查」小节（现象/基线证据/根因假设/两个处置杠杆/设备口径）与像素分析环境说明；证据清单见 `build/verify/bsf/README.md`（该目录在 build/ 下，gitignore，不入库）。
+- 决策：默认 mpv 日志级别下无 hwdec/vo 明细，Task 2 矩阵开始时再临时提升并收尾还原；本轮保持模拟器开机（auto 模式），下轮直接进入 Task 2 GPU×hwdec 对照矩阵，GPU 模式切换需关机冷启动。
+- 下一步：Task 2——`-gpu auto/host/angle_indirect/swiftshader_indirect` × `hwdec auto-safe/mediacodec-copy/no` 受控矩阵，产出 `build/verify/bsf/matrix.md`，回答 spec Open Questions。

@@ -1,0 +1,140 @@
+# 红果鉴 模拟器视频黑屏根因定位与跨端修复 - The Implementation Plan (Decomposed and Prioritized Task List)
+
+> 设备口径（用户指定）：模拟器只用本机 `Medium_Phone_API_36.1`（arm64-v8a）；真机只用当前 USB 连接电脑的手机（实测以 `adb devices` 为准，现为 HUAWEI BAL-AL00 / Adreno 660）。
+> 策略顺序：先用受控实验把根因钉死并优先尝试零代码环境方案；仅当环境方案不足时才落地“模拟器专用”应用内回退；真机路径必须逐行保持等价。
+
+---
+
+## [x] Task 1: Project Setup and Environment Configuration（环境与基线核验）
+- **完成于**: Round 2（2026-11-05）。证据归档 `build/verify/bsf/`：TR-1.1 双端在线（emulator-5554 + USB 真机 TVG0222711002476/BAL-AL00，AVD 确为 gpu=auto/arm64-v8a）；TR-1.2 APK 含全部 5 个原生库；TR-1.3 基线复现并量化（logcat：discarded unknown buffer×4、unloading dll×1、EGL_BAD_ATTRIBUTE×2、0 FATAL；视频区 mean/std/diff 全 0，进度滑块 12s 内 195→241）；TR-1.4 目录含截图序列/logcat/README/指标脚本。另：`/usr/bin/python3` 被 Xcode license 门控，已建 `build/verify/bsf/.venv`（Pillow）并记入 AGENTS.md。
+- **Priority**: high
+- **Depends On**: None
+- **Description**:
+  - 确认仓库干净、复用既有构建链：`build_native.py` 产出的 `libduanju_core.so` 与现有 `app-arm64-v8a-release.apk` 在位（缺失则按 AGENTS.md 重新构建，Go `buildAllSources=false` 与 `--dart-define=ALL_SOURCES=false` 保持一致）。
+  - `export ANDROID_HOME`/`PATH`（Flutter、platform-tools、build-tools、emulator），核对 `flutter doctor`、`adb devices`（确认真机在线序列号）、`emulator -list-avds`。
+  - 冷启动本地模拟器（默认 `hw.gpu.mode=auto`），安装现有 APK，复现“播放黑屏”基线；保存截图与全量 logcat 到 `build/verify/bsf/`。
+  - 在 AGENTS.md 既有“播放链路”基础上新增本特性的排查小节占位（仅文档）。
+- **Acceptance Criteria Addressed**: FR-1，AC-1（基线证据）
+- **Test Requirements**:
+  - `programmatic` TR-1.1: `adb devices` 同时能识别（或可在需要时分别识别）本机模拟器与 USB 真机；`emulator -list-avds` 含 `Medium_Phone_API_36.1`
+  - `programmatic` TR-1.2: 现有 APK 含 5 个必需原生库（`aapt list | grep`：libduanju_core/libflutter/libapp/libmpv/libffmpegkit）
+  - `programmatic` TR-1.3: 基线复现：播放窗口 logcat 命中 `GFXSTREAM ... EGL_BAD_ATTRIBUTE` 与 `MediaCodec discarded an unknown buffer`，截图视频区为黑
+  - `human-judgment` TR-1.4: 证据归档目录结构清晰（截图 + logcat + 简短记录），可被后续轮次复用
+- **Notes**: 模拟器当前为关机状态；不修改任何业务源码，仅环境核验与证据采集。
+
+---
+
+## [ ] Task 2: 受控对照实验矩阵，钉死失效环节
+- **Priority**: high
+- **Depends On**: Task 1
+- **Description**:
+  - 在同一剧集/分辨率下，对两个独立杠杆做对照：
+    - GPU 模式（启动参数，关机后冷启动生效）：`-gpu host`、`-gpu angle_indirect`、`-gpu swiftshader_indirect`，并保留 `auto` 基线。
+    - `hwdec`：默认 `auto-safe`、`mediacodec-copy`（设置“硬解（兼容）”）、`no`（“软解（兼容）”）。可临时用既有设置项切换，或在诊断构建中经 `NativePlayer.setProperty` 强制，避免反复改源码。
+  - 临时把 mpv 日志提到可诊断级别（如 `MPVLogLevel.v`/info 或读取 media_kit 日志流），记录 `vo/gpu`、EGL、hwdec 实际取值；收尾还原为 `error`。
+  - 每个组合采集：是否出画（像素亮度/方差/相邻帧差异）、`EGL_BAD_ATTRIBUTE` 计数、`discarded an unknown buffer` 计数、解码组件是否卸载、约 10 秒平均帧率。
+  - 产出结论表（`build/verify/bsf/matrix.md`）：唯一标注“失效环节”和“最小可出画组合”，回答 spec 的 Open Questions。
+- **Acceptance Criteria Addressed**: FR-2，AC-1，AC-3
+- **Test Requirements**:
+  - `programmatic` TR-2.1: 至少覆盖 4(GPU)×3(hwdec) 中可行的组合，每组合有同口径日志与截图
+  - `programmatic` TR-2.2: 像素分析脚本能对每组合输出 `mean_luma/std_luma/frame_diff/fps`，并明确“出画/黑屏”判定
+  - `programmatic` TR-2.3: 至少识别出一个“出画组合”，并给出该组合相较基线的 EGL/缓冲错误计数下降
+  - `human-judgment` TR-2.4: 结论表能让未参与者据以复述“卡在解码输出→EGL/外部纹理的哪一步”
+- **Notes**: 这是把“分析原因”从推断升级为实证的关键任务；swiftshader 可能可出画但帧率低，需如实记录。
+
+---
+
+## [ ] Task 3: 落地零代码环境方案（若实验证明足够）
+- **Priority**: high
+- **Depends On**: Task 2
+- **Description**:
+  - 若矩阵显示某 `-gpu` 模式在默认 `hwdec=auto-safe` 下即可稳定出画：固化为推荐启动方式（提供只读/可执行的启动命令或辅助脚本，不改应用代码），并在 AGENTS.md 写清启动命令、冷启动要求与取舍。
+  - 若没有任何 GPU 模式能在默认硬解下出画，则本任务仅记录“环境方案不足”的证据，转入 Task 4/5 的应用内回退。
+- **Acceptance Criteria Addressed**: FR-3，AC-2，AC-3
+- **Test Requirements**:
+  - `programmatic` TR-3.1: 用文档中的启动命令冷启动模拟器，默认硬解下视频区 `frame_diff` 达到出画阈值且 EGL 错误在阈值内（连续 2 次启动可复现）
+  - `human-judgment` TR-3.2: AGENTS.md 的启动说明可被照做且无歧义（含 GPU 模式与宿主机前提）
+- **Notes**: 环境方案与应用内回退不是互斥；最终可“文档推荐 GPU 模式 + 应用内模拟器回退”双保险，但以最小必要为准。
+
+---
+
+## [ ] Task 4: Android 模拟器检测能力
+- **Priority**: high
+- **Depends On**: Task 2
+- **Description**:
+  - 在 [MainActivity.kt](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/android/app/src/main/kotlin/com/duanju/duanju_app/MainActivity.kt) 的 `duanju/device` → `deviceInfo` 返回中新增 `emulator` 布尔；用稳健启发式：`Build.FINGERPRINT/PRODUCT/MODEL/BRAND/DEVICE/HARDWARE/BOARD` 命中 `generic|ranchu|goldfish|sdk_gphone|sdk_google|emulator|vbox|genymotion`，或 `Build.HARDWARE in [goldfish,ranchu]`，多信号组合避免误判真机。
+  - 在 [app_device.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/app_device.dart) 的 `AppDevice` 增加 `final bool emulator` 与 `detect()` 解析（缺失/异常默认 false，保证非 Android 与真机不受影响）。
+  - 将该标记以最小侵入方式提供给播放配置（启动期检测一次并随既有 AppScope/初始化注入，避免每播放器实例异步查询）。
+- **Acceptance Criteria Addressed**: FR-4，AC-6
+- **Test Requirements**:
+  - `programmatic` TR-4.1: 模拟器上 `deviceInfo` 返回 `emulator=true`；真机上返回 `emulator=false`
+  - `programmatic` TR-4.2: 判定逻辑单元测试覆盖：典型 goldfish/ranchu 指纹→true；含真实厂商关键字（HUAWEI/qcom 等）→false；字段缺失→false
+  - `programmatic` TR-4.3: 非 Android 平台 `detect()` 不抛异常且 `emulator=false`
+- **Notes**: 参考既有 `compatibleRendering` 的通道与降级写法，保持风格一致。
+
+---
+
+## [ ] Task 5: 模拟器专用解码回退（严格门控）
+- **Priority**: high
+- **Depends On**: Task 4, Task 2
+- **Description**:
+  - 在 [playback_session.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/playback_session.dart#L430-L466) `_configure()` 中加入门控：仅当 `Platform.isAndroid && device.emulator == true && 偏好==默认(optimized，即用户未手动选择)` 时，把 hwdec 默认替换为矩阵验证可出画的值（优先 `no`；若实验显示 `mediacodec-copy` 出画且性能更好则用之）。
+  - 用户显式选择 `hardware/software` 时一律尊重，不被覆盖；真机路径与现状逐行等价（仍 `auto-safe`）。
+  - 必要时按实验结论追加 mpv 出画相关安全选项（仅限模拟器分支，例如降低/规避直接 Surface 互操作）；任何额外属性必须有实验依据。
+  - 若矩阵同时建议特定 `-gpu` 模式，应用回退与环境方案组合后再次验证。
+- **Acceptance Criteria Addressed**: FR-4，FR-5，FR-6，AC-2，AC-3，AC-5，AC-6
+- **Test Requirements**:
+  - `programmatic` TR-5.1: 模拟器 + 默认偏好下，实际下发的 `hwdec` 属性值为回退值（可经日志或测试替身断言），播放出画且错误计数达标
+  - `programmatic` TR-5.2: 模拟器 + 用户手动选“默认/硬解/软解”时分别解析为用户所选，回退不覆盖
+  - `programmatic` TR-5.3: 真机（emulator=false）任意偏好组合下 `_configure` 输出与改动前完全一致（快照/映射表断言），且真机 logcat 走厂商硬解器
+  - `human-judgment` TR-5.4: 分支条件可读、单一入口，无散落的“if 模拟器”魔法判断
+- **Notes**: 这是本任务唯一的核心业务改动点；保持范围最小，禁止顺手重构。
+
+---
+
+## [ ] Task 6: 模拟器体验提示与覆盖入口（按需，轻量）
+- **Priority**: low
+- **Depends On**: Task 5
+- **Description**:
+  - 若回退为静默自动：仅在设置 → 播放的解码器项上，为模拟器环境追加一行说明（如“模拟器默认使用兼容解码以保证画面”），不新增弹窗/打扰。
+  - 不新增依赖、不改既有三档选项语义；用户仍可手动改回硬解/软解。
+- **Acceptance Criteria Addressed**: FR-5，AC-6
+- **Test Requirements**:
+  - `human-judgment` TR-6.1: 模拟器设置页说明准确且不干扰真机文案
+  - `programmatic` TR-6.2: 真机上不出现该模拟器专属文案
+- **Notes**: 若实现阶段判断无必要，可在评审后裁剪本任务。
+
+---
+
+## [ ] Task 7: 双端对照回归验证（本地模拟器 + USB 真机）
+- **Priority**: high
+- **Depends On**: Task 3, Task 5
+- **Description**:
+  - 用最终修复构建（必要时按 AGENTS 重新 `build_native.py` + `flutter build apk --target-platform android-arm64 --dart-define=ALL_SOURCES=false`）分别安装到本地模拟器和当前连接真机。
+  - 两端各播放同一剧集 ≥10 秒：截图序列 + 像素指标（亮度/方差/相邻帧差异）+ 进度推进 + logcat（解码器名、EGL/缓冲错误、FATAL）。
+  - 真机额外确认硬解仍生效、首帧与流畅度无可见劣化；模拟器确认出画且不再刷错误。
+  - 证据归档 `build/verify/bsf/final_emu_*`、`final_phone_*`。
+- **Acceptance Criteria Addressed**: FR-7，AC-2，AC-3，AC-4，AC-5
+- **Test Requirements**:
+  - `programmatic` TR-7.1: 模拟器视频区 `mean_luma` 显著高于黑场且 `frame_diff`（间隔 ≥1s）超过既定阈值，进度增长
+  - `programmatic` TR-7.2: 模拟器播放窗口无视频路径 `EGL_BAD_ATTRIBUTE`/“discarded unknown buffer” 风暴（计数在 AC-3 阈值内）
+  - `programmatic` TR-7.3: 真机视频区同样出画（像素差异达标）、进度推进、0 FATAL，且解码器为厂商硬解
+  - `human-judgment` TR-7.4: 两端截图肉眼均为真实视频画面（模拟器非黑屏，真机无回退）
+- **Notes**: Flutter UI 无法用 uiautomator 定位，沿用 AGENTS.md 的 PIL 像素分析与已知点击坐标；真机序列号以实测为准。
+
+---
+
+## [ ] Task 8: 质量门禁、临时插桩回收与文档收尾
+- **Priority**: medium
+- **Depends On**: Task 5, Task 7
+- **Description**:
+  - 还原诊断期临时日志级别/开关；确认无残留调试代码。
+  - 运行 `flutter analyze`、`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true`、`cd native && go test ./...`。
+  - 更新 AGENTS.md：黑屏根因一句话结论、模拟器推荐 `-gpu` 启动参数、模拟器解码回退及原因、两端验证方法。
+  - 在本 spec 的 progress.md 追加实现轮次总结；按用户意愿决定是否提交（默认不自动 commit）。
+- **Acceptance Criteria Addressed**: NFR-1，NFR-4，NFR-5，AC-7，AC-8
+- **Test Requirements**:
+  - `programmatic` TR-8.1: `flutter analyze` 无新增问题，测试套件全绿
+  - `programmatic` TR-8.2: 代码中无遗留的临时 mpv 诊断级别/硬编码实验参数
+  - `human-judgment` TR-8.3: AGENTS.md 根因/启动/回退/验证四要素齐全且可独立照做
+- **Notes**: 严格遵守“仅在用户要求时提交 git”。
