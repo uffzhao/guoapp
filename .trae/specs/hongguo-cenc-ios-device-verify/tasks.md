@@ -136,7 +136,7 @@
 
 ---
 
-## [!] Issue 1: 晚高峰设备侧 CENC 代理 head 读持续超时（环境网络，非代码缺陷）
+## [x] Issue 1: 晚高峰设备侧 CENC 代理 head 读持续超时（环境网络，非代码缺陷，Round 9 已收口）
 - **Discovered During**: Round 8 回归（AC-5/6 真机复演）
 - **Blocks Current Task**: 仅阻断本轮 AC-5/6 的代理 ready/平衡复演；不阻断编译链与安装播放
 - **Description**:
@@ -153,3 +153,4 @@
 - **Notes**:
   - 按 AGENTS.md「先网络后变体」分诊为环境因素：疑似晚高峰设备侧到大范围 body 投递降级（Go 客户端 HTTP/2 + `Range: bytes=0-32MB` 整段头读受 10s 硬期限约束，而 ffmpeg HTTP/1.1 渐进+预缓冲可容忍）。非单机/单 edge、非 403 签名过期、非解析变体。
   - 处置：**不改动冻结的解密生产逻辑**（NFR-4）。待网络窗口恢复（如非高峰）后重跑 AC-5/6 即可，无需代码变更；若日后非高峰期仍稳定复现，再单独立项排查 Go http.Transport（HTTP/2 强制 HTTP/1.1、增大 head 读超时/分块读取）。
+- **Resolution (Round 9, 2026-11-06 21:13–21:26)**：同一台真机、同一构建（零生产改动）重跑。21:13–21:21 窗口仍抖动（ep100 两次 + ep99 一次 + 连播后 ep100 一次共 4 笔 `head_read:deadline`，跨 v9/v11/v26 edge，libmpv 回退路径全部清晰播放，含 ep99→ep100 自动连播）；21:18:26 ep100 后台预取会话在 v95-zjjx2tc edge ready（预取未被取用，requests=0 干净关闭），21:22:50 正式播放会话 bae79c1cff1b 在 **v95-aw** edge ready（正是 R8 20:48 失败的同一集群），ready 基线精确一致、单笔 req1 range=0-5912844 samples=9440/5770510、session_end 严格平衡，三次 seek 出画正常，0 failed/0 fallback（干净窗口）/0 解码错误。时间性窗口（约 25 分钟内自愈）、非 edge 绑定实锤，AC-5/6/7 复演通过，Issue 关闭。
