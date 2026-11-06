@@ -154,3 +154,25 @@
   - 按 AGENTS.md「先网络后变体」分诊为环境因素：疑似晚高峰设备侧到大范围 body 投递降级（Go 客户端 HTTP/2 + `Range: bytes=0-32MB` 整段头读受 10s 硬期限约束，而 ffmpeg HTTP/1.1 渐进+预缓冲可容忍）。非单机/单 edge、非 403 签名过期、非解析变体。
   - 处置：**不改动冻结的解密生产逻辑**（NFR-4）。待网络窗口恢复（如非高峰）后重跑 AC-5/6 即可，无需代码变更；若日后非高峰期仍稳定复现，再单独立项排查 Go http.Transport（HTTP/2 强制 HTTP/1.1、增大 head 读超时/分块读取）。
 - **Resolution (Round 9, 2026-11-06 21:13–21:26)**：同一台真机、同一构建（零生产改动）重跑。21:13–21:21 窗口仍抖动（ep100 两次 + ep99 一次 + 连播后 ep100 一次共 4 笔 `head_read:deadline`，跨 v9/v11/v26 edge，libmpv 回退路径全部清晰播放，含 ep99→ep100 自动连播）；21:18:26 ep100 后台预取会话在 v95-zjjx2tc edge ready（预取未被取用，requests=0 干净关闭），21:22:50 正式播放会话 bae79c1cff1b 在 **v95-aw** edge ready（正是 R8 20:48 失败的同一集群），ready 基线精确一致、单笔 req1 range=0-5912844 samples=9440/5770510、session_end 严格平衡，三次 seek 出画正常，0 failed/0 fallback（干净窗口）/0 解码错误。时间性窗口（约 25 分钟内自愈）、非 edge 绑定实锤，AC-5/6/7 复演通过，Issue 关闭。
+
+---
+
+## [ ] Issue 2: CENC mdat Range 请求被客户端取消时误记为 cenc_decrypt_failed（分类缺陷，无用户可见影响）
+- **Discovered During**: Round 10 真机回归（AC-6，2026-11-06 21:50）
+- **Blocks Current Task**: No。不阻断编译链/安装/播放；干净窗口 AC-5/6/7 已复演通过（session 26ca `RESULT: ALL OK`）。仅使混入看门狗销毁时段的全量审计 failed=3。
+- **Description**:
+  - 期望：播放器/看门狗主动中断在途 mdat Range GET（TCP 断开 → request ctx canceled）时，服务端静默结束该请求，不计解密失败（同文件通用 helper `nativeLogError` 对 `context.Canceled` 的既有口径：app_stream_diagnostics.go:85-87 直接 return 不落事件）。
+  - 实际：CENC serve 闭包 `failCENC`（native/core/app_stream.go:598-602）不判别取消原因；mdat 上游 body 读在 ctx 取消时返回 `context.Canceled`（app_stream.go:647-651），被记为 `CENCDecrypt: failed ... error=mdat_read:canceled` + JSONL `stream.cenc_decrypt_failed`（level=warning）+ 向已断开客户端写 502。
+- **Evidence / Signals**:
+  - syslog（r10/frun.log:97/98/100，间隔 20s/16s）：`failed session=f4db7f924c8c error=mdat_read:canceled` ×3，紧前一行 `[Diary] [Play] 自动恢复 原因=position_stalled_20s 处理=alternative 线路=1/10`（App 看门狗在网络窗口 body 投递停滞 20s 后销毁播放器换备用线路）。
+  - JSONL（r10/app_final.log）：3 条 `stream.cenc_decrypt_failed`，time=2026-11-06T13:50:00.85Z / 13:50:20.95Z / 13:50:36.21Z（本地 21:50），host=v5-se2-bjtc-reading-video.qznovelvod.com，reason=mdat_read:canceled；此前 iOS R2–R9 与 Android 20 轮 failed 恒为 0（整文件 req1 缓冲命中、无播放器销毁时不发新 Range）。
+  - 同会话 f4db 自身账目仍平衡：ready 基线精确一致，req1(0-5912844,9440)+req2(5277481-5912844,796) 累计 samples=10236/bytes=6405873 == session_end，order OK（被取消的 3 笔未产出 decrypt、本就不计入）。
+  - 用户侧零影响：取消方不再读响应；看门狗换路后 libmpv 直链秒级清晰播放；随后干净会话 26ca（ep99→ep100 自动连播）ready/req1/三次缓冲内 seek/session_end 全部 ALL OK，0 Error decoding、0 EGL/FATAL。
+- **Steps to Reproduce**:
+  1. 晚高峰 body 投递降级窗口（Issue 1 形态）在真机以代理路径播放 ep100（ready 已出现）。
+  2. 起播约 20s 位置不推进触发 App `position_stalled_20s` 看门狗（或手动快速退播/切集销毁播放器）。
+  3. 被销毁播放器在途的 mdat Range GET ctx 取消 → syslog/JSONL 记 `mdat_read:canceled` failed。
+- **Notes（修复建议，留待后续会话，本轮按 NFR-4 零生产改动）**:
+  - 在 app_stream.go mdat fetch/read（及必要时整个 CENC serve 失败路径）对 `errors.Is(err, context.Canceled)`（或 `ctx.Err()==context.Canceled`）静默 return：不调 failCENC、不写响应状态（客户端已走）；是否同时吞掉 `context.DeadlineExceeded` 需区分 prepare 预算与 per-request 预算，保守起见首修只吞 Canceled。
+  - 补 Go 单测：客户端在 mdat body 读取途中断开 → 无 `cenc_decrypt_failed` 事件、会话其余请求仍平衡；保持 Android 构建标签行为不变。
+  - 修复后审计口径可将 canceled 从 failed 计数中剔除（届时 audit.py 同步）。
