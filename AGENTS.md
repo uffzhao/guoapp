@@ -172,5 +172,6 @@ xcrun devicectl device copy from --device 00008110-001A40DA01D9401E \
 ```
 
 - UI 自动化：设备上 WebDriverAgent 经 go-ios 转发到 `http://127.0.0.1:8100`（屏幕 390×844 points = 1170×2532 px @3x）。零依赖客户端见 gitignored 的 `build/verify/cenc-ios/r1/wda.py`；注意点击端点是 `/session/<sid>/wda/tap`（旧的 `/wda/tap/0` 返回 404）。
+- 播放器 seek（WDA 实测）：进度条约在 y=806 points。横向 `drag` 会被底部手势误识别为弹出「播放设置」面板而非拖动进度；改用 `wda.py tap <x> 806` 点按进度线跳转（点按会同时暂停，再点画面中央播放钮恢复）；点面板外上方 (195,300) 可关闭设置面板。tap 进度会重建播放器，代理因此生成新的 CENC 会话（新 session id），各自独立闭合，属正常。
 - 会话平衡审计：`build/verify/cenc-ios/r1/audit.py <syslog>`（正则适配 syslog 文本的 `CENCDecrypt:` 前缀），输出每会话 requests/samples/bytes 闭合、ready 基线、Range 末偏移==totalOut，末行 `RESULT: ALL OK`。ep100 基线同 Android：tracks=2 samples=9440 header_out=142334 mdat_orig=218182 total=5988692，totalOut=5912844。
 - iOS 真机走 libmpv 默认 vo=gpu + Metal/Impeller，无 Android 模拟器 EGL 黑屏问题；整文件常被单笔 req1 缓冲，seek 不再产生新 CENC 请求（FR-6 允许，平衡仍闭合）。

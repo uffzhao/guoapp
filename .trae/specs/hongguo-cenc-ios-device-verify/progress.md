@@ -44,3 +44,23 @@
 - Files changed（提交）：`native/core/cenc_log_other.go`、新增 `native/core/cenc_log_other_test.go`、`AGENTS.md`（新增「iOS 构建与真机验证」章节）、`.trae/specs/hongguo-cenc-ios-device-verify/{spec.md,tasks.md,progress.md}`。
 - 不提交（机器相关/生成物）：`ios/Runner.xcodeproj/project.pbxproj`、`ios/Runner.xcworkspace/contents.xcworkspacedata` 已 `git restore`（含签名 6 行与 pod 集成行）；`ios/Podfile.lock` 保持 untracked；xcframework/IPA/证据目录均被 .gitignore 覆盖。注意 restore 后真机已装的 profile 包仍可用，但未来再 `flutter run` 需重新加 Team。
 - Next：iOS 侧验证闭环，无遗留 Issue；后续如要消除切集 reconfig 音频噪声属播放器层优化（与 CENC 正交），另立 spec。
+
+## Round 3 (Implementation Regression, 2026-11-06)
+
+- 用户诉求：当场重跑 iOS 构建确认编译链可用，并在已连接真机复测。对 Round 2 已闭环能力做一次干净的端到端复验，**零生产代码改动**（工作树最终仅文档变更）。
+- 环境/设备：ChaoZhang的iPhone（iPhone14,7 / iOS 27.0.1 / UDID 00008110-001A40DA01D9401E）connected、解锁；Xcode 27.2 / Go 1.27.0 / CocoaPods 1.17.0 / Flutter 3.47.9；Round 2 的 go-ios tunnel+forward(8100)+runwda 仍存活，/status=200，WDA size 390×844，UI 自动化零额外搭建。
+- AC-1：`python3 scripts/build_ios.py --core-only` 退出 0 → `ios/DuanjuCore/DuanjuCore.xcframework`，ios-arm64 slice `libDuanjuCore.a` 18,784,912B，lipo 仅 arm64、SupportedPlatform=ios，Header 含 `_DuanjuRequest`/`_DuanjuFree`。
+- AC-2：`python3 scripts/build_ios.py` 退出 0（pod install 12 pods、Xcode build 25.8s）→ `dist/ios/hongguojian-1.0.2+102-ios-unsigned.ipa` 30,865,715B、Runner.app 77.1MB；独立复核 Runner arm64、无 embedded.mobileprovision、not signed、`_DuanjuRequest`/`_DuanjuFree` 符号、Mpv.framework 齐全。日志 build/verify/cenc-ios/r3/build_{core,ios}.log。
+- AC-3：gofmt 干净、go vet 干净、`go test -race -count=1 ./...` core ok 40.07s、`flutter analyze` No issues、`flutter test` 137/137。
+- AC-4：pbxproj 三 Runner app config（Debug/Release/Profile）本地补 `CODE_SIGN_STYLE=Automatic` + `DEVELOPMENT_TEAM=3MF33VYS33`（真实 Team 取证书 OU，非名字里的 NY3H32GXUU）；`flutter run --profile --dart-define=ALL_SOURCES=false` 日志「Automatically signing ... 3MF33VYS33」，安装冷启动成功：Impeller/Metal，`[Diary] [App] 应用启动，版本: 1.0.2, 平台: ios`，VM Service 起来。
+- AC-5/6/7（WDA 自动化，wda.py 复制到 r3）：发现页「继续第100集」胶囊→详情页→底部「继续播放·第100集」起播 ep100。
+  - ready 基线两次都精确一致：tracks=2 samples=9440 header_out=142334 mdat_orig=218182 total=5988692。
+  - 共 2 个会话：首个 b4f92b586b34（起播），进度条 seek 时播放器重建代理生成第二个 304d00c6c5c3。两者均单笔 req1 整文件 range=0-5912844 samples=9440 cum_bytes=5770510（末偏移==totalOut 5912844），`session_end requests=1 samples=9440 bytes=5770510` 均晚于本会话最后一笔 decrypt，严格平衡。
+  - 整文件被单笔缓冲，后续 seek 不再产生新 Range（FR-6 明确允许，平衡仍闭合）。
+  - `audit.py frun.log` → 两会话 order/balance 全 OK、baseline OK、range end==totalOut，末行 **RESULT: ALL OK**（audit_out.txt）。全量 capture：fallback=0、failed=0、Error decoding video/audio=0、EGL_BAD/FATAL=0。
+  - JSONL（devicectl appDataContainer 拷出，与基线 diff）：ready 由 3→5（+2），两条新事件时间 11:02:15 / 11:08:47Z，session id 与 syslog 完全一致；fallback/failed=0。stderr(fd2) 在 iOS 27 仍被 `flutter run` 完整捕获。
+  - 画面：自然播放推进（约 50%）、回拖到约 5%、前拖到后段/近尾、终幕卡「第一季完 · 第二季即将上线」均秒级清晰恢复，无花屏/绿屏，字幕、弹幕、进度条正常，音画同步。截图 r3/{play02,play03,seek02_back15,seek03_fwd80,seek04_tail95,overlay2,after_back01}.png。
+- 操作经验（已并入 AGENTS.md）：iOS 播放器进度条在 y≈806 points，**横向 drag 会被底部手势识别为弹出「播放设置」面板而非拖动进度**；改用 `wda.py tap <x> 806` 点按进度线跳转（点按会同时暂停），再点画面中央播放钮恢复；tap-outside(195,300) 可关闭设置面板。tap 进度引发的播放器重建会生成新的代理会话，属正常（各自独立闭合）。
+- Files changed（提交）：仅 `.trae/specs/.../progress.md` 与 `AGENTS.md`（补 seek 操作要点）。无生产代码改动。
+- 不提交：`ios/Runner.xcodeproj/project.pbxproj`、`ios/Runner.xcworkspace/contents.xcworkspacedata` 已 `git restore`（含 6 行签名 + pod 集成）；`ios/Podfile.lock` 保持 untracked；xcframework/IPA/r3 证据均被 .gitignore。真机上已安装的 profile App 与本机 provision 仍可用，下次 `flutter run` 需重新给 Runner 三 config 加 Team。
+- Next：iOS 编译链与真机 CENC 验证再次全绿，无新增 Issue；任务 1–7 维持完成。
