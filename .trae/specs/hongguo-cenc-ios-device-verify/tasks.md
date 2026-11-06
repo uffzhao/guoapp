@@ -133,3 +133,23 @@
 ## 任务依赖与并行性
 - 串行主链：Task 1 → 2 → 3 → 4 → 5 → 6 → 7（每步是下一步的前置）
 - Task 3 与 Task 4 可合并一次执行但证据分开记录；Task 2 必须先于 Task 3，否则装到真机的包不含 iOS 日志出口
+
+---
+
+## [!] Issue 1: 晚高峰设备侧 CENC 代理 head 读持续超时（环境网络，非代码缺陷）
+- **Discovered During**: Round 8 回归（AC-5/6 真机复演）
+- **Blocks Current Task**: 仅阻断本轮 AC-5/6 的代理 ready/平衡复演；不阻断编译链与安装播放
+- **Description**:
+  - 期望：ep100 prepare 后出现 `CENCDecrypt: ready`（tracks=2 samples=9440 total=5988692），随后 ready/decrypt/session_end 平衡闭合（同 R2–R7）。
+  - 实际：2026-11-06 20:36–20:57（晚高峰）连续 6 个全新会话（跨 2 次冷启动 + 4 次退出重进，含 3.3 分钟等待）在 prepare 阶段全部回退 `reason=head_read:deadline`，无一次 ready。
+- **Evidence / Signals**:
+  - 会话：d54c78e76e4c(v26) / 36d56a88129f(v11) / ac092f67fb79(v95-aw) / 4197dd898748(v95-aw) / 2199e1fbce2c(v11) / 25c8c0dba8f6(v9)，均 `head_read:deadline`，落在 4 个不同 CDN edge（*.qznovelvod.com），JSONL `stream.cenc_fallback` 6 条、`cenc_decrypt_ready` 不增（保持 9）、`cenc_decrypt_failed=0`。
+  - 末笔回退耗时约 27–31s（耗尽 parent 30s + 3×10s attempt 读预算），`head_read`（非 `upstream_`）表明 TCP/TLS/响应头快速返回（宿主测 edge TTFB≈54–61ms、http=403 快速返回），仅响应体读取超 10s。
+  - 同一签名 URL 经 libmpv（回退路径，HTTP/1.1 渐进拉取）在设备上秒级起播并一路清晰播放至终幕卡「第一季完」，截图 fallback_play01/02.png；0 `Error decoding`、0 花屏。
+  - 代码零改动（gofmt/vet/go test -race、flutter analyze/test 137 全绿），与当日中午 6 次全绿的 R2–R7 产物字节级一致；差异仅时间/网络窗口。
+- **Steps to Reproduce**:
+  1. 晚高峰在真机冷启动/重进 ep100，观察 `flutter run` 中 CENCDecrypt 事件。
+  2. prepare 30s 内仅见 `fallback ... head_read:deadline`，无 ready；播放器经 libmpv key 路径正常出画。
+- **Notes**:
+  - 按 AGENTS.md「先网络后变体」分诊为环境因素：疑似晚高峰设备侧到大范围 body 投递降级（Go 客户端 HTTP/2 + `Range: bytes=0-32MB` 整段头读受 10s 硬期限约束，而 ffmpeg HTTP/1.1 渐进+预缓冲可容忍）。非单机/单 edge、非 403 签名过期、非解析变体。
+  - 处置：**不改动冻结的解密生产逻辑**（NFR-4）。待网络窗口恢复（如非高峰）后重跑 AC-5/6 即可，无需代码变更；若日后非高峰期仍稳定复现，再单独立项排查 Go http.Transport（HTTP/2 强制 HTTP/1.1、增大 head 读超时/分块读取）。

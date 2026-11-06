@@ -145,3 +145,22 @@
 - Files changed（提交）：仅 `.trae/specs/.../progress.md`。无生产代码改动、无 AGENTS.md 改动。
 - 不提交：`ios/Runner.xcodeproj/project.pbxproj`、`ios/Runner.xcworkspace/contents.xcworkspacedata` 已 `git restore`（grep 确认 3MF33VYS33 零残留）；`ios/Podfile.lock` 保持 untracked；xcframework/IPA/r7 证据均被 .gitignore。真机已装 profile App 与本机 provision 仍可用，下次 flutter run 需重新给 Runner 三 config 加 Team。
 - Next：iOS 编译链与真机 CENC 验证第六次全绿（本轮为单笔整文件缓冲会话 + 自然播放到终幕，零音频 reconfig 噪声），无新增 Issue；任务 1–7 维持完成。
+
+## Round 8 (Implementation Regression, 2026-11-06)
+
+- 用户诉求：当场重跑 iOS 构建确认编译链可用，并在已连接真机复测。编译链/安装/起播全绿；但晚高峰网络窗口使真机 CENC 代理 prepare 持续 head 读超时回退，AC-5/6 本轮环境性受阻（详见 tasks.md Issue 1）。**零生产代码改动**。
+- 环境/设备：ChaoZhang的iPhone（iPhone14,7 / iOS 27.0.1 / UDID 00008110-001A40DA01D9401E）connected、解锁；Xcode 27.2 / Go 1.27.0 / CocoaPods 1.17.0 / Flutter 3.47.9；go-ios tunnel+forward(8100)+WDA 跨轮存活，/status=200，390×844 points。PATH 先 `export PATH="$HOME/flutter/bin:/opt/homebrew/bin:$PATH"`。起播前设备弹「Apple账户验证」，点「以后」(约 113,478 points) 关闭。
+- AC-1：清 native/build 与 xcframework 后 `python3 scripts/build_ios.py --core-only` 退出 0 → ios-arm64/libDuanjuCore.a 18,784,912B，lipo 仅 arm64、SupportedPlatform=ios，Header 声明且 nm 见导出 `_DuanjuRequest`/`_DuanjuFree`（T）。日志 r8/build_core.log。
+- AC-2：`python3 scripts/build_ios.py` 退出 0（pod install 12 pods、Xcode build 25.1s）→ dist/ios/hongguojian-1.0.2+102-ios-unsigned.ipa 30,865,714B、Runner.app 77.1MB；独立复核 Runner arm64 15,518,320B、无 embedded.mobileprovision、codesign「not signed at all」、`_DuanjuRequest`/`_DuanjuFree` 符号、Mpv.framework、unzip -t OK。日志 r8/build_ios.log。
+- AC-3：gofmt 干净、go vet 干净、go test -race core ok 40.0s、flutter analyze No issues、flutter test 137/137。
+- AC-4：pbxproj 三 Runner app config（锚定 ASSETCATALOG_COMPILER_APPICON_NAME+CLANG_ENABLE_MODULES+CURRENT_PROJECT_VERSION 共有块，恰好 3 处，RunnerTests 不受影响）本地补 CODE_SIGN_STYLE=Automatic + DEVELOPMENT_TEAM=3MF33VYS33；flutter run --profile --dart-define=ALL_SOURCES=false 日志「Automatically signing ... 3MF33VYS33」，两次冷启动分别 7.2s/6.7s：Impeller/Metal、`[Diary] [App] 应用启动，版本: 1.0.2, 平台: ios`、VM Service 就绪（58089 / 58601）。
+- AC-5/6（环境性受阻，非代码）：20:36–20:57 连续 6 个全新 ep100 会话（2 次冷启动 + 4 次退出重进，含 3.3 分钟等待）prepare 全部 `CENCDecrypt: fallback ... reason=head_read:deadline`，无一次 ready。会话/edge：d54c78e76e4c(v26,20:36)、36d56a88129f(v11,20:41)、ac092f67fb79(v95-aw,20:48)、4197dd898748(v95-aw,20:50)、2199e1fbce2c(v11,20:51, +27s)、25c8c0dba8f6(v9,20:56, +31s)，跨 4 个不同 edge。回退均耗尽约 27–31s（parent 30s + 3×10s attempt）。
+  - 关键判据：`head_read`（非 `upstream_`）= TCP/TLS/响应头快速返回、仅响应体读超 10s；宿主 curl 两 edge TTFB≈54–61ms、403 快速返回；同一签名 URL 经 libmpv 回退路径（HTTP/1.1 渐进+预缓冲）在设备秒级起播、一路清晰播放至终幕卡「第一季完·第二季即将上线」（截图 r8/fallback_play01.png、fallback_play02.png），0 `Error decoding`、0 花屏。
+  - JSONL（devicectl appDataContainer 拷出 r8/app.log；--destination 必须是文件路径）：cenc_decrypt_ready 保持 9（本轮 0 新增）、cenc_fallback 6、cenc_decrypt_failed 0。stderr(fd2) 仍被 flutter run 完整捕获（fallback 行直接可见）。
+  - audit.py frun.log → 5 会话均无 ready/decrypt、OPEN、`RESULT: PROBLEM FOUND`（audit_out.txt）——如实记录受阻窗口，非平衡失败（根本未进入代理 serve）。
+  - 分诊：与当日中午 6 次全绿（R2–R7，同机同 iOS 同代码）相比仅时间/网络不同；多 edge 同时段 body 投递降级 + ffmpeg 同 URL 正常，按 AGENTS.md「先网络后变体」定为晚高峰环境网络，疑似 Go 客户端 HTTP/2 + 32MB 整段头读受 10s 硬期限所限，而 ffmpeg 渐进可容忍。不是签名过期(403)、不是不支持变体、不是代码回归。
+- AC-7：起播与自然播放到终幕卡画面清晰、字幕弹幕正常、进度推进正常（经 libmpv 回退路径）；本轮因代理未 ready，seek 的 CENC Range/平衡审计不适用。
+- 操作经验（已并入 AGENTS.md）：`head_read:deadline` 在多 edge、跨多次冷启动持续出现且 ffmpeg 同 URL 播放正常时，判为环境网络窗口，不要改冻结的解密逻辑，改到非高峰窗口重跑 AC-5/6；如需干净取证日志，可 StopCommand 后重开 `flutter run`（新 frun.log），把受阻窗口另存 frun_initial_fallback.log。
+- Files changed（提交）：`.trae/specs/.../{progress.md,tasks.md}`（新增 Issue 1）与 `AGENTS.md`（补晚高峰 head_read 环境窗口分诊）。无生产代码改动。
+- 不提交：`ios/Runner.xcodeproj/project.pbxproj`、`ios/Runner.xcworkspace/contents.xcworkspacedata` 已 `git restore`（含 pod 集成与 6 行签名，grep 确认 3MF33VYS33 零残留）；`ios/Podfile.lock` 保持 untracked；xcframework/IPA/r8 证据均被 .gitignore。
+- Next：编译链（AC-1/2）、质量门禁（AC-3）、真机签名安装冷启动（AC-4）本轮持续全绿，明确回答用户「编译链通」。AC-5/6 仅待网络窗口恢复后复演（无需代码变更）；任务 1–7 维持完成，Issue 1 跟踪环境项。
