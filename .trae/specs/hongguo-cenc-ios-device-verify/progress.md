@@ -125,3 +125,23 @@
 - Files changed（提交）：仅 `.trae/specs/.../progress.md`。无生产代码改动、无 AGENTS.md 改动。
 - 不提交：`ios/Runner.xcodeproj/project.pbxproj`、`ios/Runner.xcworkspace/contents.xcworkspacedata` 已 `git restore`（grep 确认 3MF33VYS33 零残留）；`ios/Podfile.lock` 保持 untracked；xcframework/IPA/r6 证据均被 .gitignore。真机已装 profile App 与本机 provision 仍可用，下次 flutter run 需重新给 Runner 三 config 加 Team。
 - Next：iOS 编译链与真机 CENC 验证第五次全绿（本轮为单笔整文件缓冲会话 + 自然播放全程到终幕，零音频 reconfig 噪声），无新增 Issue；任务 1–7 维持完成。
+
+## Round 7 (Implementation Regression, 2026-11-06)
+
+- 用户诉求：当场再跑 iOS 构建确认编译链可用，并在已连接真机复测。对 Round 2–6 已闭环能力做第五次干净端到端复验，**零生产代码改动**（工作树最终仅文档变更）。
+- 环境/设备：ChaoZhang的iPhone（iPhone14,7 / iOS 27.0.1 / UDID 00008110-001A40DA01D9401E）connected、解锁；Xcode 27.2 / Go 1.27.0 / CocoaPods 1.17.0 / Flutter 3.47.9；go-ios tunnel+forward(8100)+WDA 跨轮存活，/status=200，390×844 points。PATH 先 `export PATH="$HOME/flutter/bin:/opt/homebrew/bin:$PATH"`。
+- AC-1：清 native/build 与 xcframework 后 `python3 scripts/build_ios.py --core-only` 退出 0 → ios-arm64/libDuanjuCore.a 18,784,912B，lipo 仅 arm64、SupportedPlatform=ios，Header 声明且 nm 见导出 `_DuanjuRequest`/`_DuanjuFree`（T）。日志 r7/build_core.log。
+- AC-2：`python3 scripts/build_ios.py` 退出 0（pod install 12 pods、Xcode build 25.2s）→ dist/ios/hongguojian-1.0.2+102-ios-unsigned.ipa 30,865,723B、Runner.app 77.1MB；独立复核 Runner arm64 15,518,320B、无 embedded.mobileprovision、codesign「not signed at all」、`_DuanjuRequest`/`_DuanjuFree` 符号、Mpv.framework、unzip -t OK。日志 r7/build_ios.log。
+- AC-3：gofmt 干净、go vet 干净、go test -race core ok 40.1s、flutter analyze No issues、flutter test 137/137。
+- AC-4：pbxproj 三 Runner app config（锚定 ASSETCATALOG_COMPILER_APPICON_NAME+CLANG_ENABLE_MODULES+CURRENT_PROJECT_VERSION 共有块，RunnerTests 不受影响）本地补 CODE_SIGN_STYLE=Automatic + DEVELOPMENT_TEAM=3MF33VYS33（grep 确认恰好 3 处）；flutter run --profile --dart-define=ALL_SOURCES=false 安装冷启动 7.5s：Impeller/Metal、`[Diary] [App] 应用启动，版本: 1.0.2, 平台: ios`、VM Service 就绪（127.0.0.1:56532）。
+- AC-5/6/7（WDA 自动化，wda.py/audit.py 复制到 r7）：粉色胶囊 PIL 实测中心 points (229,327)→详情页；底部深色「继续播放·第100集」实测 (225,768) 起播 ep100。
+  - ready 基线精确一致：session=9eda0e696d3a tracks=2 samples=9440 header_out=142334 mdat_orig=218182 total=5988692。
+  - 单会话单笔请求：req1 range=0-5912844 samples=9440 cum_bytes=5770510（末偏移==totalOut 5912844）。起播约 10%→自然播放 ~35s 推进至 ~65%（字幕「种兄放心」）；回拖 ~12%（tap 59,734）、前拖 ~70%（tap 266,734）、近尾 ~95%（tap 358,734）三次 seek 全部命中 req1 整文件缓冲，无新 Range（FR-6 明确允许，平衡仍闭合）；进度线本轮实测 y=734 points，三次 tap 均自动恢复播放（未出现暂停态）。
+  - 近尾 seek 直达终幕卡「第一季完·第二季即将上线·敬请关注」（进度 100%）；终幕卡返回箭头 (29,71) 退出后干净回详情页，`session_end requests=1 samples=9440 bytes=5770510`：samples/bytes 与 req1 累计严格相等，且晚于末笔 decrypt。audit.py frun.log → ready baseline OK、balance OK、order OK、range end==totalOut，末行 **RESULT: ALL OK**（audit_out.txt）。
+  - 全量计数：ready=1 / decrypt=1 / session_end=1，fallback=0、failed=0、Error decoding video=0、Error decoding audio=0、EGL_BAD/FATAL=0。
+  - JSONL（devicectl appDataContainer 拷出 r7/app.log；注意本机 devicectl copy 的 --destination 必须给文件路径、给目录报 error 11001）：cenc_decrypt_ready 总数 8→9，新事件 session=9eda0e696d3a（2026-11-06T12:19:02Z，host v5-se2-jltc-reading-video）基线值与 syslog 一致；cenc_fallback=0、cenc_decrypt_failed=0。stderr(fd2) 仍被 flutter run 完整捕获。
+  - 画面：起播（字幕「家主和少主一夜横亡」、弹幕密集清晰）、自然播放（「种兄放心」约 65%）、回拖 12%、前拖 70%（双人持矛场景）、近尾终幕卡均秒级清晰，无花屏/绿屏，弹幕与进度正常，音画同步；退出后干净回详情页。截图 r7/{home,detail,play01,play02,seek01_back12,seek02_fwd70,seek03_tail95,after_exit}.png。
+- 操作经验：本轮所有坐标（胶囊 229,327 / 详情按钮 225,768 / 进度线 y=734 / 终幕返回 29,71）均与 AGENTS.md 既记录口径吻合；三次 tap 进度均自动恢复，未出现中央播放钮暂停态（既有口径已覆盖该不确定性）。仅新增一条 devicectl copy 目标必须是文件路径的操作细节（progress 记录，AGENTS.md 命令本身语义不变，不改）。
+- Files changed（提交）：仅 `.trae/specs/.../progress.md`。无生产代码改动、无 AGENTS.md 改动。
+- 不提交：`ios/Runner.xcodeproj/project.pbxproj`、`ios/Runner.xcworkspace/contents.xcworkspacedata` 已 `git restore`（grep 确认 3MF33VYS33 零残留）；`ios/Podfile.lock` 保持 untracked；xcframework/IPA/r7 证据均被 .gitignore。真机已装 profile App 与本机 provision 仍可用，下次 flutter run 需重新给 Runner 三 config 加 Team。
+- Next：iOS 编译链与真机 CENC 验证第六次全绿（本轮为单笔整文件缓冲会话 + 自然播放到终幕，零音频 reconfig 噪声），无新增 Issue；任务 1–7 维持完成。
