@@ -135,3 +135,42 @@ Android Kotlin JVM 单测（需 JDK 17；测试报告输出在项目根 `build/a
 ```sh
 cd android && JAVA_HOME="$(/usr/libexec/java_home -v 17)" ./gradlew :app:testDebugUnitTest
 ```
+
+## iOS 构建与真机验证（spec: hongguo-cenc-ios-device-verify）
+
+Go 核心在 iOS 编为 c-archive 静态库（GOOS=ios，arm64-apple-ios15.1），合成 `ios/DuanjuCore/DuanjuCore.xcframework`（gitignored），经本地 pod 链入 Runner。必须先编核心再编 App：
+
+```sh
+python3 scripts/build_ios.py --core-only   # 产物 ios/DuanjuCore/DuanjuCore.xcframework（ios-arm64/libDuanjuCore.a）
+python3 scripts/build_ios.py               # pub get + pod install + flutter build ios --release --no-codesign
+# 产物：dist/ios/hongguojian-<ver>-ios-unsigned.ipa 与 build/ios/iphoneos/Runner.app
+```
+
+脚本内置校验：Runner 可执行/arm64/无 embedded.mobileprovision/无签名/含 `_DuanjuRequest`/`_DuanjuFree` FFI 符号/IPA zip 完整。Go 链接参数与 `--dart-define=ALL_SOURCES=false` 版本一致性要求同 Android。
+
+### 签名与真机安装
+
+- 真机：ChaoZhang的iPhone（iPhone14,7 / iOS 27.0.1 / UDID `00008110-001A40DA01D9401E`）。
+- **Team 坑**：证书名是 `Apple Development: Tengfei Zhao (NY3H32GXUU)`，但真实 Team 是证书 subject 的 **OU=`3MF33VYS33`**；名字里的 NY3H32GXUU 只是个人 id 串，拿它当 DEVELOPMENT_TEAM 会报「No Account for Team」。本机有通配 profile `3MF33VYS33.*`（含目标 UDID）。
+- 给 Runner app target 三个 config（Debug `97C147061CF9000F007C117D` / Release `97C147071CF9000F007C117D` / Profile `249021D4217E4FDB00AE95B`）本地加 `CODE_SIGN_STYLE = Automatic;` + `DEVELOPMENT_TEAM = 3MF33VYS33;`，然后：
+
+```sh
+flutter run --profile -d 00008110-001A40DA01D9401E --dart-define=ALL_SOURCES=false
+```
+
+- **pbxproj / workspace / Podfile.lock 的签名与 pod 集成改动一律不提交**（机器相关、pod install 可再生成）；提交前 `git restore ios/Runner.xcodeproj/project.pbxproj ios/Runner.xcworkspace/contents.xcworkspacedata`，`ios/Podfile.lock` 保持 untracked。
+
+### 取证与自动化（iOS 27 实测）
+
+- **stderr(fd2) 在 iOS 27 上被 `flutter run` 完整捕获**：非 Android 的 `cencPlatformLog`（[cenc_log_other.go](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/native/core/cenc_log_other.go)）写 `CENCDecrypt: <event>` 到 stderr，无需 cgo NSLog。直接保留 `flutter run` 输出即可拿到 ready/decrypt/session_end 全量事件。
+- JSONL 诊断事件（cenc_decrypt_ready/fallback/failed）在容器内 `Library/Application Support/logs/app.log`，用 devicectl 拷出：
+
+```sh
+xcrun devicectl device copy from --device 00008110-001A40DA01D9401E \
+  --domain-type appDataContainer --domain-identifier com.duanju.duanjuApp \
+  --source "Library/Application Support/logs/app.log" --destination .
+```
+
+- UI 自动化：设备上 WebDriverAgent 经 go-ios 转发到 `http://127.0.0.1:8100`（屏幕 390×844 points = 1170×2532 px @3x）。零依赖客户端见 gitignored 的 `build/verify/cenc-ios/r1/wda.py`；注意点击端点是 `/session/<sid>/wda/tap`（旧的 `/wda/tap/0` 返回 404）。
+- 会话平衡审计：`build/verify/cenc-ios/r1/audit.py <syslog>`（正则适配 syslog 文本的 `CENCDecrypt:` 前缀），输出每会话 requests/samples/bytes 闭合、ready 基线、Range 末偏移==totalOut，末行 `RESULT: ALL OK`。ep100 基线同 Android：tracks=2 samples=9440 header_out=142334 mdat_orig=218182 total=5988692，totalOut=5912844。
+- iOS 真机走 libmpv 默认 vo=gpu + Metal/Impeller，无 Android 模拟器 EGL 黑屏问题；整文件常被单笔 req1 缓冲，seek 不再产生新 CENC 请求（FR-6 允许，平衡仍闭合）。

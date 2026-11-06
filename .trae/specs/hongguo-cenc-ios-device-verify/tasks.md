@@ -1,0 +1,135 @@
+# 红果 CENC 代理解密 iOS 编译链与真机验证 - The Implementation Plan
+
+## 环境基线（2026-11-06 勘察）
+- 设备：ChaoZhang的iPhone（iPhone14,7，iOS 27.0.1，UDID 00008110-001A40DA01D9401E），state=connected
+- 证书：`Apple Development: 滕fei Zhao (NY3H32GXUU)`（钥匙串 1 个有效身份）；pbxproj 当前无 DEVELOPMENT_TEAM
+- 工具链：Xcode 27.2 / Go 1.27.0 / CocoaPods / Flutter 3.47.9（~/flutter/bin）；无 libimobiledevice
+- 缺口：`ios/DuanjuCore/DuanjuCore.xcframework` 不存在；非 Android 平台 `cencPlatformLog` 为空操作；无 idevicescreenshot
+
+## [x] Task 1: 项目环境核验与操作手册更新
+- **Priority**: high
+- **Depends On**: None
+- **Description**:
+  - 导出标准 PATH（ANDROID_HOME 与 ~/flutter/bin）；核对 Xcode 27.2、Go 1.27.0、pod、flutter、xcrun devicectl 可用性
+  - 确认真机连接/解锁/信任状态、iOS 开发者模式（Developer Mode）已开启
+  - 确认签名证书与 Team ID（NY3H32GXUU），验证 `security find-identity -p codesigning -v`
+  - 更新 AGENTS.md：新增「iOS 构建与真机验证」章节（构建顺序：xcframework → pod install → flutter build ios；签名要点；取证通道：flutter logs/Console.app + 应用内诊断页 + Xcode Download Container；设备 UDID）
+- **Acceptance Criteria Addressed**: AC-8
+- **Test Requirements**:
+  - `programmatic` TR-1.1: 工具链命令均有输出版本；devicectl list devices 中目标设备 state=connected
+  - `programmatic` TR-1.2: 钥匙串至少 1 个 Apple Development 身份
+  - `human-judgment` TR-1.3: AGENTS.md 新增章节命令可照做、无冗余、与现有 Android 章节口径一致
+- **Notes**: 褐色领域（brownfield）工程，不做脚手架；AGENTS.md 是本任务唯一文件改动
+
+---
+
+## [x] Task 2: 非 Android 平台 CENC 日志通道（iOS 取证前置）
+- **Priority**: high
+- **Depends On**: Task 1
+- **Description**:
+  - 修改 `native/core/cenc_log_other.go`（//go:build !android）：cencPlatformLog 以 `fmt.Fprintf(os.Stderr, "CENCDecrypt: %s\n", message)` 输出，不引入 cgo
+  - Android 的 cenc_log_android.go 保持不动（仍走 logcat tag=CENCDecrypt）
+  - 保持日志内容格式不变（ready/decrypt/session_end/fallback 既有字符串），确保审计正则在 syslog 文本上可用；不打印 URL/key 以外的敏感信息（本来就没有 key）
+  - 验证 iOS syslog 捕获假设：实现阶段通过 `flutter logs`/Console.app 实测 fd2 可见性；若 iOS 27 不可见，记录降级方案（JSONL 事件审计）并评估 cgo NSLog 备选（不在首轮强做）
+- **Acceptance Criteria Addressed**: AC-3, AC-5, AC-6
+- **Test Requirements**:
+  - `programmatic` TR-2.1: `cd native && gofmt -l . && go vet ./... && go test -race -count=1 ./...` 全绿
+  - `programmatic` TR-2.2: flutter analyze 无 issue；flutter test --dart-define=DISABLE_REMOTE_IMAGES=true 全量通过（基线 137）
+  - `programmatic` TR-2.3: Android 构建标签文件零改动，grep 确认 logcat 分支不受影响
+  - `human-judgment` TR-2.4: 改动不超过单文件单函数，无密钥/URL 泄露面扩大
+- **Notes**: 这是本轮唯一预期生产代码改动；若 iOS 实测 stderr 不可见，在 progress 记录后再决定是否升级为 cgo os_log
+
+---
+
+## [x] Task 3: 构建 iOS Go 核心 xcframework（编译链验证第一步）
+- **Priority**: high
+- **Depends On**: Task 2
+- **Description**:
+  - 执行 `python3 scripts/build_ios.py --core-only`（默认仅 iphoneos arm64 slice，target arm64-apple-ios15.1）
+  - 确认产物 `ios/DuanjuCore/DuanjuCore.xcframework` 生成，含 iphoneos arm64 静态库与 Headers/DuanjuCore.h
+  - 如后续需要模拟器联调可加 --simulator（非本任务必需）
+- **Acceptance Criteria Addressed**: AC-1
+- **Test Requirements**:
+  - `programmatic` TR-3.1: 构建退出码 0，无 Go/cgo 编译错误
+  - `programmatic` TR-3.2: xcframework 目录存在且 Info.plist 列 iphoneos arm64 library；`xcrun lipo -info`/lipo -verify_arch arm64 通过
+  - `programmatic` TR-3.3: DuanjuCore.h 含 DuanjuRequest/DuanjuFree 声明
+- **Notes**: 若 Go 对 ios/c-archive 报平台不支持，检查 GOTOOLCHAIN=auto 与 Go 1.27.0；CGO_CFLAGS/LDFLAGS 已由脚本注入
+
+---
+
+## [x] Task 4: Flutter iOS release 全量构建（编译链验证第二步）
+- **Priority**: high
+- **Depends On**: Task 3
+- **Description**:
+  - 执行 `python3 scripts/build_ios.py`（--core-only 之后继续 flutter pub get、pod install、flutter build ios --release --no-codesign）
+  - 通过脚本内置校验：Runner 可执行、arm64、无 mobileprovision、无签名、_DuanjuRequest/_DuanjuFree 符号、IPA zip 完整
+  - 记录产物路径 dist/ios/<variant>-<version>-ios-unsigned.ipa 与 build/ios/iphoneos/Runner.app
+- **Acceptance Criteria Addressed**: AC-2
+- **Test Requirements**:
+  - `programmatic` TR-4.1: 命令退出码 0，unsigned IPA 落盘
+  - `programmatic` TR-4.2: 脚本 5 项校验（可执行/arm64/无 profile/无签名/FFI 符号/zip）全部通过
+  - `programmatic` TR-4.3: pod install 无错误（media_kit 等 pod 在 iOS 27 SDK 下编译通过）
+- **Notes**: 首次 pod 编译 media_kit/libmpv 耗时可能较长；--dart-define=ALL_SOURCES=false 由 BuildVariant 默认注入，需与 Go 链接参数一致
+
+---
+
+## [x] Task 5: 真机签名安装与冷启动
+- **Priority**: high
+- **Depends On**: Task 4
+- **Description**:
+  - 用 Team NY3H32GXUU 自动签名安装到 00008110-001A40DA01D9401E：
+    - 优先 `flutter run --profile -d 00008110-001A40DA01D9401E`（自动注册 provisioning，且保留 syslog 通道便于取证）；如 xcconfig 缺 Team，则先在 Xcode 给 Runner 选 Signing & Capabilities → Team（本地改动不提交）或以 xcodebuild DEVELOPMENT_TEAM=NY3H32GXUU -allowProvisioningDeviceRegistration 构建
+    - release 安装备选：`xcrun devicectl device install app --device 00008110-... build/ios/iphoneos/Runner.app`（需先签名 build）
+  - 设备上信任开发者证书（设置→通用→VPN与设备管理），冷启动 App 到发现页
+  - 建立取证捕获：`flutter logs` 或 Console.app 按设备+进程 Runner 过滤，落盘 build/verify/cenc-ios/r1/syslog.log
+- **Acceptance Criteria Addressed**: AC-4
+- **Test Requirements**:
+  - `programmatic` TR-5.1: 安装成功（无 code-sign/provisioning 错误），devicectl 可列出 App
+  - `programmatic` TR-5.2: App 启动无崩溃，发现页加载（截图/界面确认）
+  - `human-judgment` TR-5.3: 设备保持解锁前台，syslog 可见 App 进程输出
+- **Notes**: 若个人 Team 设备数超限或证书不受信，停下来在 progress 记录阻塞，不切换其他 Bundle ID
+
+---
+
+## [x] Task 6: iOS 真机 E2E 播放取证与审计
+- **Priority**: high
+- **Depends On**: Task 5
+- **Description**:
+  - 在真机上手动（或借助 Xcode/设备操作）进入《持械入宋：第一季》第 100 集并起播，观察 ≥30 秒
+  - 执行至少一次前拖 seek、一次回拖 seek；等待 tail Range 或自动连播
+  - 捕获 ready/decrypt/session_end（syslog）与 cenc_decrypt_ready/cenc_fallback/cenc_decrypt_failed（JSONL：应用内诊断页，或 Xcode Download Container → Library/Application Support/logs/app.log）
+  - 复用 Android 审计口径编写 build/verify/cenc-ios/r1/audit.py（正则 `CENCDecrypt: ` 适配 syslog；匹配 threadtime/无时间戳两种行），核对：
+    - ready: tracks=2 samples=9440 header_out=142334 mdat_orig=218182 total=5988692
+    - 输出 totalOut=5912844；decrypt 序列 samples/bytes 累计与 session_end 平衡；session_end 不早于末笔 decrypt
+    - 0 cenc_decrypt_failed、0 fallback（区分 App 与系统进程噪声）
+    - seek 期间的 mid-mdat/tail Range（如 tail 229 samples）；若 seek 命中整文件缓冲，如实记录
+- **Acceptance Criteria Addressed**: AC-5, AC-6
+- **Test Requirements**:
+  - `programmatic` TR-6.1: audit.py 输出会话数、每会话 balance=OK、失败/回退计数=0
+  - `programmatic` TR-6.2: JSONL 中无 stream.cenc_decrypt_failed/stream.cenc_fallback 事件
+  - `human-judgment` TR-6.3: 解密失败时的典型表现（花屏+持续音频错误）未出现
+- **Notes**: 网络劣化窗口按 Android 同口径记为环境因素；截图工具在 Task 7 解决
+
+---
+
+## [x] Task 7: 像素/人眼复核、截图留证与收尾
+- **Priority**: medium
+- **Depends On**: Task 6
+- **Description**:
+  - 探测 `xcrun devicectl` 截图子命令；不可用则 `brew install libimobiledevice` 用 idevicescreenshot，或退化为设备手动截图（电源+音量上）后导入
+  - 留证：起播帧、seek 后帧、连播/终幕帧，存入 build/verify/cenc-ios/r1/（gitignored）
+  - 真机分辨率与模拟器不同，pixel_metrics.py 仅作可选辅助；以人眼复核为准（无花屏、音画同步、弹幕/进度正常）
+  - 更新 tasks.md（勾选）、progress.md（完整记录命令、版本、日志摘录、审计结论、遗留项）与 AGENTS.md（补取证实测结论：stderr 是否可见）
+  - 提交：日志通道改动 + 文档（如签名 Team 仅本地 xcodeproj 改动，不提交或确认不影响 CI）
+- **Acceptance Criteria Addressed**: AC-7, AC-8
+- **Test Requirements**:
+  - `human-judgment` TR-7.1: 截图人眼复核无花屏/绿屏、字幕弹幕清晰、音画同步
+  - `programmatic` TR-7.2: git status 仅包含 cenc_log_other.go 与 .trae/AGENTS.md 预期文件；提交成功
+  - `human-judgment` TR-7.3: progress.md 记录可复现命令序列与降级决策（若有）
+- **Notes**: 若发现 iOS 真实缺陷（解密/播放异常），不在本轮夹带修复，新建 Issue 并给出最小复现证据
+
+---
+
+## 任务依赖与并行性
+- 串行主链：Task 1 → 2 → 3 → 4 → 5 → 6 → 7（每步是下一步的前置）
+- Task 3 与 Task 4 可合并一次执行但证据分开记录；Task 2 必须先于 Task 3，否则装到真机的包不含 iOS 日志出口
