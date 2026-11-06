@@ -172,6 +172,6 @@ xcrun devicectl device copy from --device 00008110-001A40DA01D9401E \
 ```
 
 - UI 自动化：设备上 WebDriverAgent 经 go-ios 转发到 `http://127.0.0.1:8100`（屏幕 390×844 points = 1170×2532 px @3x）。零依赖客户端见 gitignored 的 `build/verify/cenc-ios/r1/wda.py`；注意点击端点是 `/session/<sid>/wda/tap`（旧的 `/wda/tap/0` 返回 404）。
-- 播放器 seek（WDA 实测）：进度条约在 y=806 points。横向 `drag` 会被底部手势误识别为弹出「播放设置」面板而非拖动进度；改用 `wda.py tap <x> 806` 点按进度线跳转（点按会同时暂停，再点画面中央播放钮恢复）；点面板外上方 (195,300) 可关闭设置面板。tap 进度会重建播放器，代理因此生成新的 CENC 会话（新 session id），各自独立闭合，属正常。
+- 播放器 seek（WDA 实测）：进度条 y 在 **734–806 points 间随底部选集面板状态变化**（面板展开时约 734–739），不要写死坐标；先截图按粉色像素（r>225、r>g+32）实测进度线 y 与轨道 x 范围（轨道约 x=18–375 points）。横向 `drag` 会被底部手势误识别为弹出「播放设置」面板而非拖动进度；改用 `wda.py tap <x> <实测y>` 点按进度线跳转（点按会同时暂停，再点画面中央约 (195,400) 播放钮恢复）；点面板外上方 (195,300) 可关闭设置面板。tap 进度是否重建播放器不确定：可能生成新 CENC 会话（新 session id，各自独立闭合），也可能留在同一会话——同会话多次 seek 会产生 tail/mid-mdat 重叠 Range（如实测 req2 5843269-EOF 229 samples、req3 691819-EOF 8494 samples），后续 seek 命中已缓冲区间不再发请求；audit.py 对重叠 range 按逐笔累计口径核对，session_end 的 samples/bytes 等于累计值，仍判平衡。
 - 会话平衡审计：`build/verify/cenc-ios/r1/audit.py <syslog>`（正则适配 syslog 文本的 `CENCDecrypt:` 前缀），输出每会话 requests/samples/bytes 闭合、ready 基线、Range 末偏移==totalOut，末行 `RESULT: ALL OK`。ep100 基线同 Android：tracks=2 samples=9440 header_out=142334 mdat_orig=218182 total=5988692，totalOut=5912844。
 - iOS 真机走 libmpv 默认 vo=gpu + Metal/Impeller，无 Android 模拟器 EGL 黑屏问题；整文件常被单笔 req1 缓冲，seek 不再产生新 CENC 请求（FR-6 允许，平衡仍闭合）。
