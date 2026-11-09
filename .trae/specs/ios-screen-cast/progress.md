@@ -235,3 +235,14 @@
 - Files changed: lib/cast/cast_lan_exit.dart（新）、lib/cast/cast_device.dart、lib/core_bridge.dart、lib/cast/cast_service.dart、lib/ui/cast/virtual_tv_debug_page.dart、test/cast/cast_lan_exit_test.dart（新）、test/cast/cast_device_test.dart（新）、test/cast/cast_service_test.dart、test/ui/cast/virtual_tv_debug_page_test.dart、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,progress}.md。
 - 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
 - Next steps：10b 仍阻塞于 Apple Multicast entitlement 审批、10d 仍阻塞于真实电视硬件（10c 接线已就绪，具备条件即可做真机 TR-10.2：同 WiFi 发现/出画/Range 206/控制全链路）；10e（BDLE/AirPlay 评估）/10f（Android 发送端入口）按需排期。
+
+## Round 15
+
+- 完成 Task 10e（BDLE 乐播 / AirPlay 协议评估），纯案头调研 + 决策落账，**零生产代码改动**；用两个并行 general_purpose 子代理分别调研「乐播 Lelink SDK」与「AirPlay/DLNA/其他协议大陆格局」，主线程综合决策。Task 1–9、Issue 3、10a/10c 已闭环，10b/10d 外部阻塞，本轮选优先级最高且可自主交付的 10e（spike，优先于 10f 标准功能，且其结论影响 10f 与未来协议栈范围）。
+- 决策：DLNA 保留为零授权费基线；大陆真机路线 = 乐播 `LBLelinkKit` 发送端**推送**为主 + DLNA 兜底，未来收敛到 `CastTransport` 抽象（有条件 GO，前置商务报价 + Multicast entitlement(10b) + 真机 POC(10d)）；否决自研 AirPlay 接收端（MFi 认证芯片/FairPlay/国行零覆盖）、Google Cast（无行货无 GMS）、Miracast（iPhone 无发送 API、仅镜像）、DIAL（不能推 URL）；AirPlay 发送端（AVRoutePickerView，无需 MFi）列 P2 延后——本 App 用 media_kit/libmpv 不接 AirPlay 路由，须另起无头 AVQueuePlayer（2–4 人周），音量只能走系统、cookie/自定义 header 不转发（token-in-path 的现状正确）。
+- 关键事实：国产六大派电视 + 华为智慧屏 + 4.08 亿 IPTV 盒子基本不原生支持 AirPlay 2/Cast，DLNA DMR 碎片化且大量实为乐播 OEM；Apple TV/Chromecast 无国行；乐播 `LBLelinkKit`（pod 32689/2025-03，GitHub 32717 XCFramework/2026-10，真机切片 4.8MB，含隐私清单），需 ATS+本地网络文案+`_leboremote._tcp`+Multicast entitlement，推送无需 ReplayKit，无官方 Flutter 插件（自建 MethodChannel 1–2 人周），2025 起转收费、无公开价目（须企业认证商务询价，错误码 -7012 配额），无活跃开源 Lelink、不逆向。
+- 新增后续任务 Task 10g（乐播发送端集成 + CastTransport 抽象，Blocked By 10b/10d/商务报价）；spec Open Question「DLNA 之外是否需要 BDLE/AirPlay」标记 [x] 并写决策；AGENTS.md 投屏章新增「协议路线决策」操作约定（禁自研 AirPlay 收端/禁逆向/数据面 token-in-path）。
+- 验证：本轮无 Dart/Swift/Go 改动，三条质量门对象未变（Round 14 基线 flutter analyze 0 issue、flutter test 331/331、go test -race ok 41.1s），无需重跑；调研子代理关键工程事实经官方文档/CocoaPods trunk/GitHub 实测切片/Apple 官方文档与论坛多源交叉。
+- Files changed: .trae/specs/ios-screen-cast/{tasks,spec,progress}.md、AGENTS.md（仅文档）。
+- 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
+- Next steps：10b（Multicast entitlement 审批）、10d（真机机房）仍为外部阻塞，且是 10g 与 AirPlay-POC 的共同前置；具备硬件后按 10e 回归矩阵（海信/TCL 雷鸟/小米/创维酷开/华为 + 仅 DLNA 老盒 + 可选 Apple TV/索尼）与 10d 合并做 TR-10.2；10f（Android 发送端）与 10g 可在抽象层设计时统筹，避免协议分叉返工。

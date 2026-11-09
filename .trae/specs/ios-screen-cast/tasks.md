@@ -216,11 +216,26 @@
 - **Blocked By**: 真实智能电视硬件 + Task 10b/10c
 - **内容**: 同 WiFi 下发现、连接、出画有声、Seek/播放暂停/下一集/音量、断开全链路；电视端 Range/206 拉流验证。
 
-### [ ] Task 10e: BDLE（乐播）/AirPlay 协议评估
-- **内容**: 调研智能电视覆盖率与接入成本，决定是否在 DLNA 之外新增协议族（对应 spec Open Question）。
+### [x] Task 10e: BDLE（乐播）/AirPlay 协议评估（Round 15 完成，纯案头调研、零代码）
+- **决策（结论先行）**：DLNA 保留为零授权费基线（已建成）；大陆真机覆盖与 Seek/音量可靠性以**乐播 LBLelinkKit 发送端-推送 SDK** 为主、DLNA 兜底，未来统一收敛到 `CastTransport` 抽象（**有条件 GO**，前置：商务报价、Multicast entitlement=Task 10b、真机 POC=Task 10d，落地见新增 Task 10g）。**否决**自研 AirPlay 接收端、Google Cast、Miracast、DIAL；**AirPlay 发送端列 P2 延后**。
+- **覆盖率事实（2024–2026）**：国行六大派（海信/TCL/小米/创维酷开/长虹/康佳）+ 华为荣耀智慧屏 + 运营商 IPTV 盒子（2024 年底 4.08 亿户）基本不原生支持 AirPlay 2 / Google Cast（华为官网明示支持 Cast+/DLNA/Miracast、不支持 AirPlay/Chromecast）；DLNA DMR 是最大公约数但 Seek/SetVolume/GetPositionInfo 实现碎片化、对格式挑剔，**大量国产 DMR 实为乐播接收端 SDK 的 OEM**；Apple TV 历代无国行（2025-10 第四代仍不在大陆售），Chromecast 无行货。乐播为厂商口径（无第三方审计，按宣传值用）：合作 95% 电视/投影/盒子品牌、4–5 亿大屏、8000+ App、约 6000 万 MAU。
+- **乐播工程事实**：iOS 包 `LBLelinkKit`（CocoaPods trunk 32689/2025-03；GitHub `lebosdk/LBLelinkKit` master 32717 已转 XCFramework/2026-10，真机切片 4.8MB、含 PrivacyInfo、无 SPM）；需 ATS 放开 + `NSLocalNetworkUsageDescription` + `NSBonjourServices=_leboremote._tcp`，**搜 DLNA 仍需 Multicast entitlement（与 Task 10b 同一前置）**；单 SDK 并发 Lelink+DLNA，收端兼容 AirPlay；支持 play/pause/seek/音量/进度回调/列表连播/MP4+HLS；**推送模式无需 ReplayKit 扩展**（镜像才要 Broadcast Extension+App Groups，本期不做）；无官方 Flutter 插件，自建 MethodChannel 薄封装估 1–2 人周。**商业模式 2025 年起转收费、无公开价目**（AppID 绑 BundleID + 设备数 License，错误码 -7012「授权数量已满」；酒店按房授权），必须企业认证后商务询价（sw@lebo.cn / 400 0338 788）；无活跃可用的开源 Lelink 实现，**不做私有协议逆向**（法律灰 + 随版本失效）。
+- **为什么否其余协议**：① 自研 AirPlay **接收端**须 MFi 企业资质+NDA+按台费+认证协处理器（MFi-SAP/AES-128），开源方案（RPiPlay/UxPlay）卡 AirPlay 2 硬件配对、依赖逆向 FairPlay，且国产机零覆盖；② AirPlay **发送端**用 `AVRoutePickerView`+AVPlayer 无需 MFi、电视直拉 URL（Content-Location），但本 App 本地播放是 media_kit/libmpv、不走 AVFoundation，须另起「仅投屏用」无头 AVQueuePlayer + 本机 HTTP + 路由 PlatformView（估 2–4 人周），且**音量无公开编程 API（只能 MPVolumeView/系统）**、cookie/自定义 header 不转发（Apple 论坛确证，token 必须编码进 URL 路径——现状即是），只覆盖水货 Apple TV 与索尼/三星/LG 部分机型，ROI 低故 P2；③ Google Cast 收端须认证+GMS，国行无生态、Google 域名大陆不稳；④ Miracast iPhone 无发送 API 且仅镜像；⑤ DIAL 只能拉起电视端 App、不能推 URL/播控。
+- **架构含义**：CastService 现已经可注入 client factory 解耦，演进为 `CastTransport`（DlnaTransport=现有实现平移 / LeboTransport=MethodChannel / 远期 AirPlayTransport）+ 统一设备模型与多协议发现合并；数据面继续复用 10a/10c 的 Go token 局域网出口（明文 MP4 + Range/206），这恰是 DLNA 与 AirPlay-URL 两类收端兼容性最好的形态；播放控制全集不变（play/pause/seek/next/volume + 1s 轮询回读）。
+- **TR-10.2 合并回归矩阵**：海信 / TCL 雷鸟 / 小米 / 创维酷开 / 华为智慧屏 + 一台仅 DLNA 老盒子 +（可选）Apple TV 或索尼；验证 SetURI/Seek/SetVolume/GetPositionInfo 成功率、Range/206、HLS、鉴权 URL，与 Task 10d 同一机房窗口执行。
+- **主要来源（2026-11-10 访问）**：乐播云 cloud.lebo.cn（产品/iOS 集成/端口表/License/隐私规则/更新日志）、CocoaPods trunk LBLelinkKit、github.com/lebosdk/LBLelinkKit、36氪 2025-11-05 收费报道、Apple TN3179 + multicast entitlement 文档、Apple Platform Security（MFi-SAP/认证芯片）、华为消费者支持（不支持 AirPlay/Chromecast）、索尼中国（国行支持 AirPlay 2）、奥维云网/洛图 RUNTO/Omdia、AirPlay `/play` Content-Location 规范与 Apple Developer Forums（cookie/header 不转发、音量无公开 API）、media_kit 文档（libmpv 内核）。
 
 ### [ ] Task 10f: Android 发送端入口
 - **内容**: 去掉 `castEntrySupported` 的 iOS 门控或补 Android 等价实现；Android 无本机虚拟接收器，仅在具备真实电视/另一台接收设备时联调。
+
+### [ ] Task 10g: 乐播 LBLelinkKit 发送端（推送）集成 + CastTransport 抽象（Task 10e 决策落地）
+- **Priority**: low（受外部前置约束，不早于 10b/10d）
+- **Blocked By**: Task 10b（Multicast entitlement）、Task 10d（真机机房）、乐播商务报价与 AppID/授权条款（企业认证，外部不可自主完成）
+- **内容**:
+  - Dart 抽 `CastTransport`（connect/play/pause/seek/next/setVolume/position 轮询）与统一设备模型；现有 DLNA 实现平移为 `DlnaTransport`，行为零变化。
+  - iOS 自建 MethodChannel 薄封装 `pod 'LBLelinkKit'`（**仅推送、不做 ReplayKit 镜像**），新增 `LeboTransport`；Lelink 优先 + DLNA 兜底，发现结果按 UDN/IP 去重合并；Info.plist 增 `NSBonjourServices=_leboremote._tcp`（ATS/ATT 文案合规核查）。
+  - 数据面继续走 10a/10c token 局域网出口（明文 MP4 + Range/206）；POC 必验鉴权 MP4/HLS、Range seek、进度回调、切集与 6 品牌真机；二进制仅在签约/报价落地后引入，包体增量实测（真机切片约 4.8MB）。
+- **Acceptance Criteria Addressed**: 无（Open Question 落地，不属 AC-1～AC-10）
 
 ---
 

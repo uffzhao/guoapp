@@ -184,6 +184,7 @@ xcrun devicectl device copy from --device 00008110-001A40DA01D9401E \
 播放页 TV 入口 → Dart DLNA 发送端发现/控制 → iPhone 本机 Swift「虚拟电视」接收器（loopback 自测）。规划与任务见 `.trae/specs/ios-screen-cast/`。
 
 - **协议**：仅 DLNA/UPnP MediaRenderer（SSDP 发现 + AVTransport/RenderingControl SOAP）。BDLE/AirPlay/DIAL 与真实局域网电视为后续（Task 10），本轮不做。
+- **协议路线决策（Task 10e/Round 15，详见 specs tasks.md）**：真实大陆电视路线 = 自研 DLNA 基线 + 乐播 `LBLelinkKit` 发送端**推送**为主、DLNA 兜底，未来收敛到 `CastTransport` 抽象（落地 Task 10g，受 Multicast entitlement/真机机房/乐播报价三个外部前置约束）；**禁止**自研/内置 AirPlay 接收端（MFi 认证芯片+FairPlay+国行零覆盖）、不逆向私有 Lelink、不引入 Google Cast/Miracast/DIAL；AirPlay **发送端**（AVRoutePickerView）P2 延后——libmpv 不接 AirPlay 路由需另起无头 AVPlayer，且音量只能走系统、cookie/自定义 header 不转发（token 必须在 URL 路径，现状即如此）。
 - **端口约定（仅 loopback）**：接收器 SSDP 应答 UDP `127.0.0.1:19001`；设备描述 + SOAP HTTP `127.0.0.1:18080`（`/description.xml`、`/control/avtransport`、`/control/rendering`）。发送端 M-SEARCH 必做 loopback 单播，多播 `239.255.255.250:1900` 仅尽力而为、无 entitlement 失败必须静默降级，不阻断发现。
 - **数据面零 Go 改动**：投屏 URL 直接复用当前会话 `PlaybackPlan.url`（`http://127.0.0.1:<port>/<token>/…` 的 CENC 解密后明文 MP4）。接收器与发送端同机同进程，AVPlayer 经 loopback 拉流（含 Range/206）。**禁止**改 `mp4_cenc.go`/`app_stream.go` 的会话/解密逻辑；loopback 自测路径不新增监听。真实局域网的 `0.0.0.0` 出口只允许走下文「局域网投屏出口」的默认关闭令牌门禁组件，不得另开裸监听或打开 Multicast entitlement。
 - **隔离重写**：发送端（纯 `dart:io`）与接收器（Swift + AVFoundation/Network）均按 UPnP 契约独立实现，**不得 vendor/拷贝** `BDByteCast` 或 `screen_cast_virtual_receiver` 源码，不引第三方 Flutter 依赖、不引 KMP/Gradle。

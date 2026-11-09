@@ -144,7 +144,7 @@
 
 ## Open Questions
 - [ ] 真实局域网电视的交付时点：是否在本轮之后追加「Go 新增 `0.0.0.0` + token 媒体出口 + Multicast entitlement + 真机电视联调」任务（当前列为 Non-Goal/低优先后续）。
-- [ ] DLNA 之外是否需要 BDLE（乐播）/AirPlay 以覆盖真实智能电视（影响发现与协议栈范围，本轮仅 DLNA）。
+- [x] DLNA 之外是否需要 BDLE（乐播）/AirPlay 以覆盖真实智能电视：**Task 10e（Round 15）已决策**——保留自研 DLNA 为零授权费基线；大陆真机以乐播 LBLelinkKit 发送端-推送为主、DLNA 兜底（有条件 GO，前置商务报价 + Multicast entitlement + 真机 POC，落地 Task 10g）；否决自研 AirPlay 接收端 / Google Cast / Miracast / DIAL；AirPlay 发送端（AVRoutePickerView）因 libmpv 不接 AirPlay 路由、音量只能走系统且仅覆盖水货 Apple TV 与索尼/三星/LG，列 P2 延后。
 - [ ] 投屏连接成功后本机播放的最终策略：暂停且断开后保持暂停（当前默认）还是断开后自动从电视当前位置续播本机。
 - [ ] 「下一集」的媒体来源：投屏专用 `repository.resolve`（当前设计，与本机播放器解耦）还是镜像本机 `PlaybackSession`（实现更省但耦合本机播放态）。
 - [ ] TV 按钮是否在 Android 同步显示（发送端 Dart 平台中立，但接收器 iOS-only，Android 本轮无设备可连）。
