@@ -6,10 +6,12 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../cast/cast_service.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../playback_session.dart';
 import '../app_scope.dart';
+import '../cast/cast_sheets.dart';
 import '../downloads/download_actions.dart';
 import '../theme/app_theme.dart';
 import '../theme/motion.dart';
@@ -33,10 +35,12 @@ class PortraitPlayerPage extends StatefulWidget {
     super.key,
     required this.store,
     required this.handle,
+    required this.cast,
     this.onMiniWindow,
   });
   final LocalStore store;
   final PlaybackHandle handle;
+  final CastService cast;
   final VoidCallback? onMiniWindow;
 
   @override
@@ -234,6 +238,24 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       onMiniWindow: widget.onMiniWindow,
     ),
   );
+
+  Future<void> _openCast() async {
+    final session = _session;
+    final plan = session.currentPlan;
+    if (plan == null) return;
+    final connected = await showCastDeviceSheet(
+      context,
+      cast: widget.cast,
+      media: CastMedia(
+        plan: plan,
+        drama: session.detail.drama,
+        episodes: session.detail.episodes,
+        index: session.index,
+      ),
+    );
+    // 投屏首集借入本机播放计划：连接成功后暂停本机但保留会话，手机转为遥控器。
+    if (connected == true) session.pauseForCasting();
+  }
 
   Future<void> _openEpisodes() => showPlayerSheet(
     context,
@@ -612,6 +634,13 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           color: Colors.white,
           activeColor: Theme.of(context).colorScheme.primaryFixedDim,
         ),
+        if (castEntrySupported)
+          CastButton(
+            cast: widget.cast,
+            onPressed: session.currentPlan == null
+                ? null
+                : () => unawaited(_openCast()),
+          ),
       ],
     );
   }

@@ -228,6 +228,12 @@ class PlaybackSession extends ChangeNotifier {
   bool get danmakuEnabled => _danmakuEnabled;
   bool get hasPrevious => _index > 0;
   bool get hasNext => _index + 1 < detail.episodes.length;
+
+  /// 当前下发给本机播放器的播放计划（只读）。
+  ///
+  /// 投屏首集借入复用其明文代理 URL；CastService 不释放该会话，归还时机仍
+  /// 归本 [PlaybackSession]。
+  PlaybackPlan? get currentPlan => _plan;
   String get qualityLabel {
     final plan = _plan;
     if (plan?.local == true) return '本地原画';
@@ -786,6 +792,21 @@ class PlaybackSession extends ChangeNotifier {
       unawaited(player.playOrPause());
     }
     if (!_playIntent) unawaited(saveProgress());
+    _syncDanmaku();
+  }
+
+  /// 投屏连接成功后暂停本机播放，但保留会话与播放计划（手机转为遥控器）。
+  ///
+  /// 只走 [togglePlayback] 的暂停语义（[_playIntent]=false + player.pause），
+  /// 不 stop、不 release Go 会话；看门狗因 `playing && _playIntent` 为 false
+  /// 不会判定为卡顿换路。断开投屏后是否自动续播由投屏流程另行决定。
+  void pauseForCasting() {
+    if (_closed || !ready) return;
+    endBoost();
+    _playIntent = false;
+    _health.reset();
+    unawaited(player.pause());
+    unawaited(saveProgress());
     _syncDanmaku();
   }
 

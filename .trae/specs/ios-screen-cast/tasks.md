@@ -104,7 +104,7 @@
 
 ---
 
-## [ ] Task 6: TV 按钮 + 设备列表弹窗
+## [x] Task 6: TV 按钮 + 设备列表弹窗
 - **Priority**: high
 - **Depends On**: Task 5
 - **Description**:

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import '../../app_device.dart';
+import '../../cast/cast_service.dart';
 import '../../local_store.dart';
 import '../../picture_in_picture.dart';
 import '../../playback_session.dart';
@@ -35,6 +36,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   bool _shown = false;
   Player? _bound;
   StreamSubscription<bool>? _playing;
+  CastService? _cast;
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -55,7 +57,16 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // One cast orchestrator per player route; disposed with the page so an
+    // active cast is stopped and its cast-owned Go sessions are released.
+    _cast ??= CastService(repository: AppScope.of(context).repository);
+  }
+
+  @override
   void dispose() {
+    _cast?.dispose();
     _session.removeListener(_changed);
     _pip.removeListener(_pipChanged);
     if (_pip.onAction == _action) _pip.onAction = null;
@@ -212,11 +223,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
         FormFactor.phone when _wideVideo => LandscapePlayerPage(
           store: widget.store,
           handle: widget.handle,
+          cast: _cast!,
           onMiniWindow: mini,
         ),
         FormFactor.phone => PortraitPlayerPage(
           store: widget.store,
           handle: widget.handle,
+          cast: _cast!,
           onMiniWindow: mini,
         ),
         FormFactor.pad => _padPage(context, mini),
@@ -236,11 +249,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
       FormFactor.phone when _wideVideo => LandscapePlayerPage(
         store: widget.store,
         handle: widget.handle,
+        cast: _cast!,
         onMiniWindow: mini,
       ),
       FormFactor.phone => PortraitPlayerPage(
         store: widget.store,
         handle: widget.handle,
+        cast: _cast!,
         onMiniWindow: mini,
       ),
       FormFactor.television => TelevisionPlayerPage(handle: widget.handle),
@@ -261,12 +276,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ? LandscapePlayerPage(
             store: widget.store,
             handle: widget.handle,
+            cast: _cast!,
             onFullscreen: () => _padFullscreen.value = true,
             onMiniWindow: mini,
           )
         : PortraitPlayerPage(
             store: widget.store,
             handle: widget.handle,
+            cast: _cast!,
             onMiniWindow: mini,
           );
   }

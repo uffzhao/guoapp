@@ -183,6 +183,61 @@ void main() {
     expect(repository.released, contains('session-1'));
   });
 
+  group('casting handoff', () {
+    test('currentPlan exposes the playing plan for the cast sender to borrow',
+        () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, _) = await _open(repository, store);
+
+      final plan = session.currentPlan;
+      expect(plan, isNotNull);
+      expect(plan!.url, 'https://media.test/1.m3u8');
+      expect(plan.session, 'session-1');
+    });
+
+    test('pauseForCasting pauses the local player but keeps the Go session',
+        () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+      expect(player.state.playing, isTrue);
+
+      session.pauseForCasting();
+      await pumpEventQueue();
+
+      expect(session.paused, isTrue);
+      expect(player.state.playing, isFalse);
+      expect(player.opened, hasLength(1));
+      // The borrowed session must survive the whole cast session.
+      expect(repository.released, isNot(contains('session-1')));
+
+      // The stall watchdog treats an intentional pause as healthy: advancing
+      // time without position progress must not trigger route recovery.
+      player.progress(_seconds(5), duration: _seconds(100));
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(repository.fallbacks, 0);
+      expect(player.opened, hasLength(1));
+    });
+
+    test('pauseForCasting is a no-op after the session is closed', () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+      expect(player.state.playing, isTrue);
+
+      _close(session);
+      session.pauseForCasting();
+      await pumpEventQueue();
+
+      // Disposal does not pause FakePlayer, so a still-playing state here proves
+      // pauseForCasting returned at its guard instead of pausing the player.
+      expect(player.state.playing, isTrue);
+    });
+  });
+
   test('a quality change is saved and reloads where it was', () async {
     final repository = _PlaybackRepository();
     final store = await openStore();

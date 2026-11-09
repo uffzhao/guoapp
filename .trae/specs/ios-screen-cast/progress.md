@@ -106,3 +106,21 @@
 - Files changed: lib/cast/cast_service.dart（新）、test/cast/cast_service_test.dart（新）、.trae/specs/ios-screen-cast/{tasks,progress}.md。
 - 收尾：ios/Podfile.lock 保持 untracked；无 pbxproj/workspace 改动。
 - Next steps: Task 6（TV 按钮 + 设备列表弹窗：PlaybackSession 暴露只读 currentPlan、投屏时暂停本机、竖/横屏播放页加入口、lib/ui/cast/cast_sheets.dart，依赖 Task 5 已满足）；其后 Task 7 控制面板、Task 8 诊断页虚拟电视开关 + UiKitView、Task 9 真机端到端。
+
+## Round 7
+
+- 完成 Task 6（TV 按钮 + 设备列表弹窗），纯 Dart/UI 层，零 Go/CENC 改动、零新依赖。
+- 交付 lib/ui/cast/cast_sheets.dart（新，300 行）：
+  - `castEntrySupported`：用 foundation `defaultTargetPlatform == TargetPlatform.iOS` 做平台门控（不用 dart:io，便于 widget 测试覆盖平台判断）；Android 入口本轮关闭。
+  - CastButton：ListenableBuilder 监听 CastService，连接中/已连接时高亮（IconButton.color，默认 primaryFixedDim，可注入 activeColor），idle 白色；tooltip「投屏到电视/正在投屏」。
+  - showCastDeviceSheet：复用 playerTheme/SheetHeader/sheetTitle 的底部弹窗风格（高 .55、drag handle），关闭 whenComplete 必 stopScan；连接成功 pop(true)，取消/下滑返回 null。
+  - _CastDeviceSheet：initState 自动 startScan（已连接/连接中不重复扫）；扫描中、设备列表（名称+型号/DLNA 媒体渲染器、连接中尾标 spinner）、空态（tv_off + 重新扫描 OutlinedButton）、头部重扫/关闭、连接失败错误条（不关闭弹窗，可直接重试）。
+- PlaybackSession：新增只读 `currentPlan` getter（投屏首集借入其明文代理 URL，CastService 不 release）；新增 `pauseForCasting()`——守卫 `_closed || !ready` 后只走暂停语义（endBoost + `_playIntent=false` + `_health.reset()` + player.pause + saveProgress + 同步弹幕），不 stop/release Go 会话；看门狗因 `playing && _playIntent` 为 false 不会误判卡顿换路。
+- 播放页接线：PlaybackPage 在 didChangeDependencies 经 AppScope 懒建唯一一个 CastService（路由级所有权，dispose 随页面释放——投屏占用的 cast-owned Go 会话随之 release），传给全部 5 处 Portrait/LandscapePlayerPage 构造；竖屏头部 FollowIcon 后、横屏 _fullControls 头部对称位置加 CastButton（plan 未就绪时禁用）；横屏 _openCast 期间取消自动隐藏定时器、结束后恢复。连接成功（result==true）才调 pauseForCasting。
+- 测试：test/ui/cast/cast_sheets_test.dart（新，10 例）覆盖平台门控、按钮 idle/高亮、扫描态、发现列表+connect 调用与首集标题、失败错误条+重试、多设备分隔线、头部重扫、空态+空态重扫按钮、取消关闭停扫；test/playback_session_test.dart 新增 casting handoff 组 3 例（currentPlan 暴露 url/session；pauseForCasting 暂停且保留 session-1、1.2s 无位置推进不触发看门狗 fallback；关闭后调用为 no-op）。
+- 质量门全绿：flutter analyze = No issues found；flutter test --dart-define=DISABLE_REMOTE_IMAGES=true --coverage = 259/259（246+13）；cast_sheets.dart lcov LF=LH=123 = 100%，playback_session.dart 新增行（236、803-810）全部命中；cd native && go test -race ./... = ok（本轮无 Go 改动，core cached）。
+- 测试工程经验：widget 测试结束前必须显式 stopScan/disconnect，否则扫描 Timer 悬挂断言失败；debugDefaultTargetPlatformOverride 必须在每个 testWidgets 体内就近重置（tearDown 重置晚于 foundation 不变式校验）；颜色断言取 IconButton.color（Icon.color 为 null，由 IconButton 经 IconTheme 下发）。
+- TR 对照：TR-6.1/6.2 由 widget 单测满足（按钮 iOS 条件、点击弹窗、已连接高亮、列表随发现流更新、点击触发 connect）；TR-6.3（竖/横屏按钮位置视觉一致、不遮挡标题）为人工项，整播放页因 media_kit VideoController/原生插件无法在 widget 测试挂载，留 Task 9 真机能见度与视觉复核。
+- Files changed: lib/ui/cast/cast_sheets.dart（新）、lib/playback_session.dart、lib/ui/player/{playback_page,portrait_player_page,landscape_player_page}.dart；test/ui/cast/cast_sheets_test.dart（新）、test/playback_session_test.dart；.trae/specs/ios-screen-cast/{tasks,progress}.md。
+- 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
+- Next steps: Task 7（投屏控制面板：设备名/断开、播放暂停、Seek 滑杆、下一集、音量、轮询回显；TR-7.1/7.2 widget 测试），依赖 Task 5/6 均已满足；其后 Task 8 诊断页虚拟电视开关，Task 9 真机端到端（含 TR-6.3 人工复核）。

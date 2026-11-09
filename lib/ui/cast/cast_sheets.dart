@@ -1,0 +1,300 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+import '../../cast/cast_device.dart';
+import '../../cast/cast_service.dart';
+import '../../models.dart';
+import '../player/playback_sheets.dart';
+
+/// 投屏入口本轮仅在 iOS 展示：本机虚拟电视接收器是 iOS-only，其他平台暂无
+/// 可连设备。用 [defaultTargetPlatform] 而非 `dart:io` 以便测试覆盖平台门控。
+bool get castEntrySupported =>
+    defaultTargetPlatform == TargetPlatform.iOS;
+
+/// 发起投屏所需的当前播放上下文。首集 [plan] 借自本机 [PlaybackSession]
+/// （其 Go 会话归播放页所有，CastService 不释放）。
+class CastMedia {
+  const CastMedia({
+    required this.plan,
+    required this.drama,
+    required this.episodes,
+    required this.index,
+  });
+
+  final PlaybackPlan plan;
+  final Drama drama;
+  final List<Episode> episodes;
+  final int index;
+}
+
+/// 播放页头部的投屏入口：未连接常规色，连接中/已连接高亮。
+class CastButton extends StatelessWidget {
+  const CastButton({
+    super.key,
+    required this.cast,
+    required this.onPressed,
+    this.color = Colors.white,
+    this.activeColor,
+    this.iconSize = 24,
+    this.extent = 48,
+  });
+
+  final CastService cast;
+  final VoidCallback? onPressed;
+  final Color color;
+  final Color? activeColor;
+  final double iconSize;
+  final double extent;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: cast,
+      builder: (context, _) {
+        final active = cast.isConnected ||
+            cast.status == CastStatus.connecting;
+        final colors = Theme.of(context).colorScheme;
+        return IconButton(
+          onPressed: onPressed,
+          icon: const Icon(Icons.tv_rounded),
+          iconSize: iconSize,
+          tooltip: active ? '正在投屏' : '投屏到电视',
+          color: active ? (activeColor ?? colors.primaryFixedDim) : color,
+          style: IconButton.styleFrom(
+            fixedSize: Size.square(extent),
+            padding: EdgeInsets.zero,
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 打开投屏设备列表底部弹窗；连接成功返回 `true`，取消/下滑关闭返回 null。
+Future<bool?> showCastDeviceSheet(
+  BuildContext context, {
+  required CastService cast,
+  required CastMedia media,
+}) {
+  final theme = playerTheme(context);
+  final height = MediaQuery.sizeOf(context).height * .55;
+  return showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    backgroundColor: theme.colorScheme.surfaceContainerLow,
+    constraints: BoxConstraints.tightFor(height: height),
+    builder: (_) => Theme(
+      data: theme,
+      child: DefaultTextStyle.merge(
+        style: TextStyle(color: theme.colorScheme.onSurface),
+        child: _CastDeviceSheet(cast: cast, media: media),
+      ),
+    ),
+  ).whenComplete(() => unawaited(cast.stopScan()));
+}
+
+class _CastDeviceSheet extends StatefulWidget {
+  const _CastDeviceSheet({required this.cast, required this.media});
+
+  final CastService cast;
+  final CastMedia media;
+
+  @override
+  State<_CastDeviceSheet> createState() => _CastDeviceSheetState();
+}
+
+class _CastDeviceSheetState extends State<_CastDeviceSheet> {
+  String? _connectingUdn;
+
+  @override
+  void initState() {
+    super.initState();
+    final cast = widget.cast;
+    if (!cast.isConnected && cast.status != CastStatus.connecting) {
+      unawaited(cast.startScan());
+    }
+  }
+
+  Future<void> _connect(CastDevice device) async {
+    setState(() => _connectingUdn = device.udn);
+    final media = widget.media;
+    final ok = await widget.cast.connect(
+      device: device,
+      plan: media.plan,
+      drama: media.drama,
+      episodes: media.episodes,
+      index: media.index,
+    );
+    if (!mounted) return;
+    if (ok) {
+      Navigator.of(context).pop(true);
+    } else {
+      setState(() => _connectingUdn = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SheetHeader(
+          children: [
+            const Expanded(child: Text('投屏到电视', style: sheetTitle)),
+            IconButton(
+              onPressed: () => unawaited(widget.cast.rescan()),
+              icon: const Icon(Icons.refresh_rounded),
+              tooltip: '重新扫描',
+            ),
+            IconButton(
+              onPressed: () => Navigator.of(context).pop(),
+              icon: const Icon(Icons.close_rounded),
+              tooltip: '关闭',
+            ),
+          ],
+        ),
+        Expanded(
+          child: ListenableBuilder(
+            listenable: widget.cast,
+            builder: _buildBody,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBody(BuildContext context, Widget? _) {
+    final cast = widget.cast;
+    final devices = cast.devices;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (cast.status == CastStatus.error) _errorStrip(cast.errorMessage),
+        Expanded(
+          child: devices.isNotEmpty
+              ? _deviceList(devices)
+              : cast.scanning
+              ? _scanningView()
+              : _emptyView(),
+        ),
+      ],
+    );
+  }
+
+  Widget _errorStrip(String? message) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: colors.errorContainer.withValues(alpha: .6),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline_rounded, size: 18, color: colors.error),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message ?? '连接失败，请重试',
+              style: TextStyle(fontSize: 13, color: colors.onErrorContainer),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _scanningView() {
+    final colors = Theme.of(context).colorScheme;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(
+            width: 30,
+            height: 30,
+            child: CircularProgressIndicator(strokeWidth: 2.6),
+          ),
+          const SizedBox(height: 14),
+          const Text('正在搜索附近的投屏设备…', style: TextStyle(fontSize: 15)),
+          const SizedBox(height: 6),
+          Text(
+            '请确认投屏设备已开启',
+            style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _emptyView() {
+    final colors = Theme.of(context).colorScheme;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.tv_off_rounded,
+            size: 44,
+            color: colors.onSurfaceVariant.withValues(alpha: .7),
+          ),
+          const SizedBox(height: 12),
+          const Text('未发现投屏设备', style: TextStyle(fontSize: 15)),
+          const SizedBox(height: 6),
+          Text(
+            '请确认设备已开启后重新扫描',
+            style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            onPressed: () => unawaited(widget.cast.rescan()),
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('重新扫描'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _deviceList(List<CastDevice> devices) {
+    final colors = Theme.of(context).colorScheme;
+    final busy = _connectingUdn != null;
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 20),
+      itemCount: devices.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 2),
+      itemBuilder: (context, index) {
+        final device = devices[index];
+        final connecting = _connectingUdn == device.udn;
+        return ListTile(
+          onTap: busy || connecting ? null : () => unawaited(_connect(device)),
+          leading: Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: colors.primaryContainer.withValues(alpha: .5),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(Icons.tv_rounded, color: colors.primary, size: 22),
+          ),
+          title: Text(device.friendlyName),
+          subtitle: Text(
+            device.modelName.isNotEmpty ? device.modelName : 'DLNA 媒体渲染器',
+          ),
+          trailing: connecting
+              ? const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2.2),
+                )
+              : Icon(Icons.chevron_right_rounded,
+                  color: colors.onSurfaceVariant),
+        );
+      },
+    );
+  }
+}

@@ -7,11 +7,13 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../app_device.dart';
+import '../../cast/cast_service.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import '../app_scope.dart';
+import '../cast/cast_sheets.dart';
 import '../downloads/download_actions.dart';
 import '../theme/app_theme.dart';
 import '../theme/motion.dart';
@@ -35,11 +37,13 @@ class LandscapePlayerPage extends StatefulWidget {
     super.key,
     required this.store,
     required this.handle,
+    required this.cast,
     this.onFullscreen,
     this.onMiniWindow,
   });
   final LocalStore store;
   final PlaybackHandle handle;
+  final CastService cast;
   final VoidCallback? onFullscreen;
   final VoidCallback? onMiniWindow;
 
@@ -355,6 +359,28 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
       (_) => PlaybackSettings(session: _session, onFailure: _saveFailed),
       dark: false,
     ).whenComplete(() {
+      if (mounted) _scheduleHide();
+    });
+  }
+
+  Future<void> _openCast() {
+    final session = _session;
+    final plan = session.currentPlan;
+    if (plan == null) return Future<void>.value();
+    _hideTimer?.cancel();
+    return showCastDeviceSheet(
+      context,
+      cast: widget.cast,
+      media: CastMedia(
+        plan: plan,
+        drama: session.detail.drama,
+        episodes: session.detail.episodes,
+        index: session.index,
+      ),
+    ).then((connected) {
+      // 连接成功后暂停本机但保留会话，手机转为遥控器。
+      if (connected == true) session.pauseForCasting();
+    }).whenComplete(() {
       if (mounted) _scheduleHide();
     });
   }
@@ -705,6 +731,15 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 size: 22,
                 extent: 44,
               ),
+              if (castEntrySupported)
+                CastButton(
+                  cast: widget.cast,
+                  extent: 44,
+                  iconSize: 22,
+                  onPressed: session.currentPlan == null
+                      ? null
+                      : () => unawaited(_openCast()),
+                ),
               const SizedBox(width: 8),
               if (_battery case final battery?) ...[
                 _batteryMark(battery),
