@@ -162,6 +162,15 @@ class _CastDeviceSheetState extends State<_CastDeviceSheet> {
     }
   }
 
+  Future<void> _openManual() async {
+    final device = await showDialog<CastDevice>(
+      context: context,
+      builder: (_) => _ManualAddressDialog(cast: widget.cast),
+    );
+    if (!mounted || device == null) return;
+    await _connect(device);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -206,6 +215,24 @@ class _CastDeviceSheetState extends State<_CastDeviceSheet> {
               : cast.scanning
               ? _scanningView()
               : _emptyView(),
+        ),
+        _manualFooter(context),
+      ],
+    );
+  }
+
+  /// Persistent fallback entry: connect to a renderer by its device-description
+  /// address without SSDP/multicast discovery. Available in every state.
+  Widget _manualFooter(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Divider(height: 1, color: colors.outlineVariant.withValues(alpha: .5)),
+        TextButton.icon(
+          onPressed: () => unawaited(_openManual()),
+          icon: const Icon(Icons.keyboard_alt_outlined, size: 19),
+          label: const Text('手动输入地址'),
         ),
       ],
     );
@@ -298,6 +325,106 @@ class _CastDeviceSheetState extends State<_CastDeviceSheet> {
                   color: colors.onSurfaceVariant),
         );
       },
+    );
+  }
+}
+
+/// 手动输入渲染器描述地址的对话框：绕开 SSDP/多播直接解析一台 MediaRenderer，
+/// 成功后把设备返回给设备列表走统一连接路径；解析失败停留并给出中文提示。
+class _ManualAddressDialog extends StatefulWidget {
+  const _ManualAddressDialog({required this.cast});
+
+  final CastService cast;
+
+  @override
+  State<_ManualAddressDialog> createState() => _ManualAddressDialogState();
+}
+
+class _ManualAddressDialogState extends State<_ManualAddressDialog> {
+  final TextEditingController _controller = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    final location = parseManualDescriptionUrl(_controller.text);
+    if (location == null) {
+      setState(() {
+        _error = '地址格式不正确，请输入如 192.168.1.10:端口 的设备地址';
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final device = await widget.cast.addManualRenderer(location);
+    if (!mounted) return;
+    if (device == null) {
+      setState(() {
+        _busy = false;
+        _error = '未找到可用的投屏设备，请确认地址、端口，并保持同一网络';
+      });
+      return;
+    }
+    Navigator.of(context).pop(device);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: const Text('手动输入投屏设备'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            enabled: !_busy,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => unawaited(_submit()),
+            decoration: const InputDecoration(
+              hintText: '如 192.168.1.10:52235/description.xml',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _error!,
+              style: TextStyle(fontSize: 12, color: colors.error),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed:
+              _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : () => unawaited(_submit()),
+          child: _busy
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2.2),
+                )
+              : const Text('连接'),
+        ),
+      ],
     );
   }
 }

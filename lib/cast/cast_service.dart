@@ -138,6 +138,23 @@ class CastService extends ChangeNotifier {
   Future<void> stopScan() => _discovery.stop();
   Future<void> rescan() => _discovery.rescan();
 
+  /// Resolves a renderer from a manually-entered description [location]
+  /// (normalise free-form text with `parseManualDescriptionUrl`) without any
+  /// SSDP / multicast traffic.
+  ///
+  /// This is a dialog-local action: it returns the added device (also listed
+  /// in [devices]) or `null` when the address is unreachable or does not serve
+  /// a MediaRenderer, and never mutates the connection state. The caller then
+  /// connects through the single [connect] path, so LAN-exit / loopback
+  /// handling is identical to a discovered device.
+  Future<CastDevice?> addManualRenderer(Uri location) async {
+    try {
+      return await _discovery.resolveManualRenderer(location);
+    } on Object {
+      return null;
+    }
+  }
+
   void _onDiscoveryChanged() {
     if (_discovery.scanning) {
       if (_status == CastStatus.idle || _status == CastStatus.error) {

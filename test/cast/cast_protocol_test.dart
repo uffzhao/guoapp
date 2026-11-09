@@ -400,4 +400,80 @@ void main() {
       );
     });
   });
+
+  group('manual renderer description url', () {
+    Uri? norm(String? input, {int defaultPort = 18080}) =>
+        parseManualDescriptionUrl(input, defaultPort: defaultPort);
+
+    test('bare host uses the default port and description path', () {
+      expect(
+        norm('192.168.1.10')?.toString(),
+        'http://192.168.1.10:18080/description.xml',
+      );
+      // Surrounding whitespace is trimmed.
+      expect(
+        norm('  127.0.0.1  ')?.toString(),
+        'http://127.0.0.1:18080/description.xml',
+      );
+    });
+
+    test('host with a port keeps the port and adds the description path', () {
+      expect(
+        norm('192.168.1.10:52235')?.toString(),
+        'http://192.168.1.10:52235/description.xml',
+      );
+    });
+
+    test('explicit description path is preserved', () {
+      expect(
+        norm('192.168.1.10:52235/dmr_description.xml')?.toString(),
+        'http://192.168.1.10:52235/dmr_description.xml',
+      );
+      expect(
+        norm('192.168.1.10/rootDesc.xml')?.toString(),
+        'http://192.168.1.10:18080/rootDesc.xml',
+      );
+    });
+
+    test('an explicit http/https scheme is honoured', () {
+      expect(
+        norm('http://192.168.1.10:9197/description.xml')?.toString(),
+        'http://192.168.1.10:9197/description.xml',
+      );
+      expect(
+        norm('https://tv.local:8443/d.xml')?.toString(),
+        'https://tv.local:8443/d.xml',
+      );
+    });
+
+    test('a bare host with a custom default port uses that port', () {
+      expect(
+        norm('10.0.0.5', defaultPort: 8080)?.toString(),
+        'http://10.0.0.5:8080/description.xml',
+      );
+    });
+
+    test('returns null for blank or whitespace input', () {
+      expect(norm(null), isNull);
+      expect(norm(''), isNull);
+      expect(norm('   '), isNull);
+    });
+
+    test('returns null when the input contains interior whitespace', () {
+      expect(norm('192.168.1.10 :8080'), isNull);
+      expect(norm('not an address'), isNull);
+    });
+
+    test('returns null for a non-numeric or out-of-range port', () {
+      expect(norm('192.168.1.10:abc'), isNull);
+      expect(norm('192.168.1.10:0'), isNull);
+      expect(norm('192.168.1.10:70000'), isNull);
+      expect(norm('192.168.1.10:-1'), isNull);
+    });
+
+    test('returns null for unsupported schemes or malformed authority', () {
+      expect(norm('ftp://192.168.1.10/x.xml'), isNull);
+      expect(norm(':8080/description.xml'), isNull);
+    });
+  });
 }

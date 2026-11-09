@@ -466,3 +466,77 @@ Uri? _resolveControlUrl({
     return null;
   }
 }
+
+/// Default HTTP port used when a manually-entered address omits the port;
+/// matches the on-device virtual TV's description service.
+const int defaultManualRendererPort = 18080;
+
+/// Normalizes free-form manual renderer input into an absolute UPnP device
+/// description URL, letting the sender reach a renderer without SSDP/multicast
+/// discovery.
+///
+/// Accepted forms:
+///   192.168.1.10
+///   192.168.1.10:8080
+///   192.168.1.10:8080/description.xml
+///    http://host:port/path
+///
+/// A bare host gets [defaultPort] and `/description.xml`; a host carrying a
+/// path but no port keeps that path and gets [defaultPort]. Returns `null` for
+/// blank input, interior whitespace, non-numeric/out-of-range ports,
+/// unsupported schemes or a malformed authority.
+Uri? parseManualDescriptionUrl(
+  String? input, {
+  int defaultPort = defaultManualRendererPort,
+}) {
+  final raw = input?.trim() ?? '';
+  if (raw.isEmpty || raw.contains(RegExp(r'\s'))) return null;
+
+  var rest = raw;
+  var scheme = 'http';
+  final schemeMatch =
+      RegExp(r'^(https?)://', caseSensitive: false).matchAsPrefix(rest);
+  if (schemeMatch != null) {
+    scheme = schemeMatch.group(1)!.toLowerCase();
+    rest = rest.substring(schemeMatch.end);
+  } else if (rest.contains('://')) {
+    return null; // Unsupported scheme (ftp://, …): renderers are plain HTTP.
+  }
+  if (rest.isEmpty) return null;
+
+  final slash = rest.indexOf('/');
+  final authority = slash < 0 ? rest : rest.substring(0, slash);
+  var path = slash < 0 ? '' : rest.substring(slash);
+  if (authority.isEmpty ||
+      authority.contains('@') ||
+      authority.contains('?') ||
+      authority.contains('#')) {
+    return null;
+  }
+
+  String host;
+  int? port;
+  final colon = authority.lastIndexOf(':');
+  if (colon >= 0) {
+    host = authority.substring(0, colon);
+    final portText = authority.substring(colon + 1);
+    port = int.tryParse(portText);
+    if (port == null || port <= 0 || port > 0xFFFF) return null;
+  } else {
+    host = authority;
+  }
+  if (host.isEmpty) return null;
+
+  if (path.isEmpty || path == '/') path = '/description.xml';
+
+  try {
+    return Uri(
+      scheme: scheme,
+      host: host,
+      port: port ?? defaultPort,
+      path: path,
+    );
+  } on Object {
+    return null;
+  }
+}

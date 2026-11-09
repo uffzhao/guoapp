@@ -228,6 +228,13 @@ class CastDiscovery extends ChangeNotifier {
       _ownsSsdp = true;
       _wireSsdp(transport);
     }
+    _ensureFetcher();
+  }
+
+  /// Ensures only the HTTP description fetcher exists, without binding any
+  /// SSDP UDP socket. Used by manual address resolution, which never needs
+  /// multicast.
+  void _ensureFetcher() {
     _fetch ??= _defaultFetch();
   }
   DescriptionFetcher _defaultFetch() {
@@ -305,6 +312,30 @@ class CastDiscovery extends ChangeNotifier {
     _seenLocations.clear();
     await stop();
     await start();
+  }
+
+  /// Resolves a MediaRenderer directly from its device-description [location]
+  /// without sending any SSDP `M-SEARCH` (and therefore without needing
+  /// link-local multicast). Used by manual address entry, a fallback when
+  /// multicast discovery is unavailable.
+  ///
+  /// The resolved device is de-duplicated by UDN against [devices] and added
+  /// there as well. Throws when the description cannot be fetched; returns
+  /// `null` when the document is not a usable `MediaRenderer:1`.
+  Future<CastDevice?> resolveManualRenderer(Uri location) async {
+    if (_disposed) return null;
+    _ensureFetcher();
+    final xml = await _fetch!(location);
+    if (_disposed) return null;
+    final device = parseDeviceDescription(xml: xml, location: location);
+    if (device == null) return null;
+    final existing = _devices.where((d) => d.udn == device.udn);
+    if (existing.isEmpty) {
+      _devices.add(device);
+      _safeNotify();
+      return device;
+    }
+    return existing.first;
   }
 
   Future<void> _onReply(SsdpReply reply) async {

@@ -148,7 +148,7 @@
 - [x] 投屏连接成功后本机播放的最终策略：**Task 11（Round 18）已决策并落地**——默认保持暂停（现行为不变），在投屏控制面板提供显式 opt-in 开关「断开后本机续播」（`castResumeOnDisconnect`，默认 false、持久化）。开启后断开时按 `CastService.disconnect()` 回传的电视端集/位置快照续播：同集 seek+play（不重建 Go 会话），跨集走 `play(index,position:)`；`CastService.dispose`（离开页面）不触发续播。
 - [ ] 「下一集」的媒体来源：投屏专用 `repository.resolve`（当前设计，与本机播放器解耦）还是镜像本机 `PlaybackSession`（实现更省但耦合本机播放态）。
 - [x] TV 按钮是否在 Android 同步显示：**Task 10f（Round 16）已决策并落地**——同步显示。发送端入口 iOS+Android（`castEntrySupported`），Dart DLNA 内核与 Go token 局域网出口平台中立；Android 多播发现改为主 socket 绑 `0.0.0.0` 直发 M-SEARCH（旧的 100ms 一次性探针 socket 收不到电视单播应答）。本机虚拟电视接收器 iOS-only（`castVirtualReceiverSupported`），Android 无调试入口；真机端到端留 Task 10d。
-- [ ] 多播发现受限时，是否在调试页提供「手动输入接收器地址 127.0.0.1:19001」作为兜底（loopback 单播已应足够，列为备选）。
+- [x] 多播发现受限时的手动地址兜底：**Task 12（Round 19）已决策并落地**——在设备列表弹窗（非调试页）底部常驻「手动输入地址」入口，输入 renderer 的设备描述 URL（如 `192.168.1.10:52235/description.xml`，裸 host 默认补 18080 端口与 `/description.xml`），经 `parseManualDescriptionUrl` 归一后由 `CastDiscovery.resolveManualRenderer` 仅走 HTTP 解析、**不绑定任何 SSDP socket、不触发多播**，成功后复用唯一 `connect()` 路径（LAN/loopback 处理与发现设备完全一致）。该路径同时解耦 10b（Multicast entitlement）与 10d（真机电视）：真实电视可经既有 token 局域网出口完成无多播授权的端到端验证。
 
 ## Critical Files for Implementation
 - `lib/cast/cast_service.dart`（新增）— 投屏编排核心：发现开关、连接、状态轮询、媒体解析/复用、play/pause/seek/next/volume、断开与 release。

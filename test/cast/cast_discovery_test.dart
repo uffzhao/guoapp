@@ -222,4 +222,88 @@ void main() {
     expect(discovery.scanning, isFalse);
     expect(discovery.devices, isEmpty);
   });
+
+  group('manual renderer resolution', () {
+    const lanLocation = 'http://192.168.1.20:9197/description.xml';
+
+    test('resolves a renderer by address without binding an SSDP socket',
+        () async {
+      var transportCreates = 0;
+      final discovery = CastDiscovery(
+        scanDuration: duration,
+        fetchDescription: (location) async {
+          final body = descriptions[location.toString()];
+          if (body == null) throw StateError('not found $location');
+          return body;
+        },
+        transportFactory: () async {
+          transportCreates++;
+          return _FakeSsdp();
+        },
+      );
+      addTearDown(discovery.dispose);
+      descriptions[lanLocation] = _description('客厅电视', 'uuid:lan');
+
+      final device =
+          await discovery.resolveManualRenderer(Uri.parse(lanLocation));
+
+      expect(device, isNotNull);
+      expect(device!.friendlyName, '客厅电视');
+      expect(device.udn, 'uuid:lan');
+      expect(device.isLoopback, isFalse);
+      expect(
+        device.avTransportControlUrl.toString(),
+        'http://192.168.1.20:9197/control/avtransport',
+      );
+      // No SSDP transport was ever created: manual resolution is HTTP-only.
+      expect(transportCreates, 0);
+      expect(discovery.scanning, isFalse);
+      expect(discovery.devices.single.udn, 'uuid:lan');
+    });
+
+    test('resolving the same renderer twice de-duplicates by UDN', () async {
+      final discovery = CastDiscovery(
+        scanDuration: duration,
+        fetchDescription: (_) async =>
+            _description('客厅电视', 'uuid:lan'),
+      );
+      addTearDown(discovery.dispose);
+
+      final first =
+          await discovery.resolveManualRenderer(Uri.parse(lanLocation));
+      final second =
+          await discovery.resolveManualRenderer(Uri.parse(lanLocation));
+
+      expect(first, same(second));
+      expect(discovery.devices, hasLength(1));
+    });
+
+    test('returns null for a non-MediaRenderer description', () async {
+      final discovery = CastDiscovery(
+        scanDuration: duration,
+        fetchDescription: (_) async => _mediaServerXml,
+      );
+      addTearDown(discovery.dispose);
+
+      final device =
+          await discovery.resolveManualRenderer(Uri.parse(lanLocation));
+      expect(device, isNull);
+      expect(discovery.devices, isEmpty);
+    });
+
+    test('propagates a fetch failure so the caller can surface an error',
+        () async {
+      final discovery = CastDiscovery(
+        scanDuration: duration,
+        fetchDescription: (_) async => throw StateError('unreachable'),
+      );
+      addTearDown(discovery.dispose);
+
+      await expectLater(
+        discovery.resolveManualRenderer(Uri.parse(lanLocation)),
+        throwsA(isA<StateError>()),
+      );
+      expect(discovery.devices, isEmpty);
+    });
+  });
 }

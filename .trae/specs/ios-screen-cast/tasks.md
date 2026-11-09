@@ -271,6 +271,32 @@
 
 ---
 
+## [x] Task 12: 手动输入投屏设备地址（绕开 SSDP 多播发现，Round 19 完成）
+- **Priority**: medium
+- **Depends On**: Task 9（投屏闭环已验收）
+- **动机**: spec Open Question 长期悬置项「多播发现受限时提供手动输入接收器地址兜底」。更关键的是它**解耦两个外部阻塞**：10b（Apple Multicast entitlement）与 10d（真机电视）。直连 renderer 描述 URL 完全不走 SSDP 多播，因此只要有真实电视，即可借现有 10a/10c 的 token 局域网出口验证完整数据面（Range/206）+ DLNA 控制面，**不必等待 Apple 多播授权**。
+- **Description**:
+  - `lib/cast/cast_protocol.dart`：纯函数 `parseManualDescriptionUrl(input,{defaultPort})`，把 `ip` / `ip:port` / `ip:port/path.xml` / `http(s)://host:port/path` 归一为绝对描述 URL；裸 host 用默认端口 18080 与 `/description.xml`；空白/含空白/非法端口/非 http(s) scheme 返回 null。
+  - `lib/cast/cast_discovery.dart`：新增 `resolveManualRenderer(Uri)`——经注入的 description fetcher 取描述、`parseDeviceDescription` 解析，按 UDN 去重并入 `devices`；**只初始化 HTTP fetcher，不绑定任何 SSDP socket**（拆出 `_ensureFetcher`）。
+  - `lib/cast/cast_service.dart`：新增 `addManualRenderer(Uri)`，返回 `CastDevice?`，取不到/不可达返回 null 且**不改全局连接状态**（手动解析是弹窗内局部动作）；设备随后走既有唯一 `connect` 路径。
+  - `lib/ui/cast/cast_sheets.dart`：设备列表弹窗底部加「手动输入地址」入口 + 输入对话框（地址输入、即时校验、解析中 spinner、失败中文提示、成功后复用 `_connect`）。
+- **Acceptance Criteria Addressed**: Open Question（手动地址兜底）；为 TR-10.2 提供不依赖多播授权的真机连线路径。
+- **Test Requirements**:
+  - `programmatic` TR-12.1: 归一化各输入形态正确（裸 ip、ip:port、带子路径、带 scheme）；空白/含空白/非法端口/非 http(s) 返回 null。
+  - `programmatic` TR-12.2: `resolveManualRenderer` 用假 fetcher 解析并入设备、按 UDN 去重；非 MediaRenderer 返回 null；不创建 SSDP transport。
+  - `programmatic` TR-12.3: `addManualRenderer` 成功返回设备且出现在 `devices`；fetcher 抛错/非渲染器返回 null 且不抛异常、不改 status。
+  - `programmatic` TR-12.4: widget 测试：入口打开对话框；非法地址内联报错不连接；合法地址解析成功后发起 connect；解析失败停留对话框可取消。
+  - `human-judgment` TR-12.5: 入口在扫描/列表/空态均可达，不与现有视觉冲突。
+- **Notes**: 零 Go/Swift/entitlement 改动；不改变 loopback 与既有 SSDP 发现行为。
+- **完成证据（Round 19，纯 Dart TDD，零 Go/Swift/entitlement 改动）**：
+  - TR-12.1：`parseManualDescriptionUrl` 9 例单测（裸 host 补 18080 + `/description.xml`、host:port、带子路径、http(s) scheme、空白/内嵌空白/越界端口/非法 scheme/空 authority 返 null），`test/cast/cast_protocol_test.dart` 全绿。
+  - TR-12.2：`resolveManualRenderer` 4 例（假 fetcher 解析并入 `devices`、UDN 去重复用、非 MediaRenderer 返 null、fetcher 抛错向上抛由 service 兜底）；断言只建 HTTP fetcher、不创建 SSDP socket（复用注入 `_FakeSsdp`，无新 socket 接缝）。
+  - TR-12.3：`addManualRenderer` 3 例（成功返回设备且出现在 `devices`、抛错/非渲染器返 null 不抛异常、连接状态保持 idle 不变）。
+  - TR-12.4/12.5：widget 4 例——扫描态入口可达并可取消、非法格式内联报错不连接（含键盘 done 动作提交路径）、不可达地址中文报错且对话框停留可取消、合法地址解析后走统一 `connect` 并成功投屏（setUri+play、弹窗返 true）。
+  - 质量门：`flutter analyze` 0 issue；全量 `flutter test` 370/370（新增 20 例：9+4+3+4）；新增/改动行 lcov 零未覆盖（cast_service 既有 LAN 错误分支未覆盖行非本轮 diff）；`go test -race ./...` ok（40.5s）。
+
+---
+
 ## [x] Issue 3: 投屏错误条透出英文原始错误（如 `context canceled`），未做用户态映射
 - **Discovered During**: Task 9（Round 11 真机验证，00:35 截图 r11/25）
 - **Resolved In**: Round 12（纯 Dart TDD，零 Go/CENC/Swift 改动）

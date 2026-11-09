@@ -1247,4 +1247,76 @@ void main() {
       expect(repository.lanStopCount, 1);
     });
   });
+
+  group('manual renderer', () {
+    const lanLocation = 'http://192.168.1.30:9197/description.xml';
+
+    String rendererXml() => '''
+<root xmlns="urn:schemas-upnp-org:device-1-0"><device>
+<deviceType>$mediaRendererDeviceType</deviceType>
+<friendlyName>客厅电视</friendlyName><UDN>uuid:manual-tv</UDN>
+<serviceList>
+<service><serviceType>$avTransportServiceType</serviceType>
+<controlURL>/control/avtransport</controlURL></service>
+<service><serviceType>$renderingControlServiceType</serviceType>
+<controlURL>/control/rendering</controlURL></service>
+</serviceList></device></root>''';
+
+    CastDiscovery discoveryWith(
+      Future<String> Function(Uri location) fetch,
+    ) =>
+        CastDiscovery(
+          ssdp: ssdp,
+          fetchDescription: fetch,
+          scanDuration: const Duration(milliseconds: 80),
+        );
+
+    test('adds a renderer from a description url without changing status',
+        () async {
+      discovery = discoveryWith((_) async => rendererXml());
+      final service = build();
+      expect(service.status, CastStatus.idle);
+
+      final device = await service.addManualRenderer(Uri.parse(lanLocation));
+
+      expect(device, isNotNull);
+      expect(device!.udn, 'uuid:manual-tv');
+      expect(device.friendlyName, '客厅电视');
+      expect(device.isLoopback, isFalse);
+      expect(service.devices.map((d) => d.udn), contains('uuid:manual-tv'));
+      // Resolution is dialog-local and must never mutate connection state.
+      expect(service.status, CastStatus.idle);
+      expect(service.errorMessage, isNull);
+    });
+
+    test('returns null and stays idle when the description is unreachable',
+        () async {
+      discovery =
+          discoveryWith((_) async => throw StateError('connection refused'));
+      final service = build();
+
+      final device = await service.addManualRenderer(Uri.parse(lanLocation));
+
+      expect(device, isNull);
+      expect(service.status, CastStatus.idle);
+      expect(service.errorMessage, isNull);
+      expect(service.devices, isEmpty);
+    });
+
+    test('returns null and stays idle for a non-MediaRenderer document',
+        () async {
+      discovery = discoveryWith(
+        (_) async =>
+            '<root><device><deviceType>urn:schemas-upnp-org:device:'
+            'MediaServer:1</deviceType><UDN>uuid:nas</UDN></device></root>',
+      );
+      final service = build();
+
+      final device = await service.addManualRenderer(Uri.parse(lanLocation));
+
+      expect(device, isNull);
+      expect(service.status, CastStatus.idle);
+      expect(service.devices, isEmpty);
+    });
+  });
 }

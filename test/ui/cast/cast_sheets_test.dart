@@ -396,5 +396,106 @@ void main() {
       expect(cast.scanning, isFalse);
       expect(cast.status, CastStatus.idle);
     });
+
+    testWidgets('manual entry is reachable while scanning', (tester) async {
+      final cast = buildService();
+      await show(tester, cast);
+
+      expect(find.text('手动输入地址'), findsOneWidget);
+      await tester.tap(find.text('手动输入地址'));
+      await tester.pump();
+
+      expect(find.text('手动输入投屏设备'), findsOneWidget);
+      expect(find.byType(TextField), findsOneWidget);
+
+      await tester.tap(find.text('取消'));
+      await tester.pump();
+      expect(find.text('手动输入投屏设备'), findsNothing);
+      await cast.stopScan();
+    });
+
+    testWidgets('manual address with bad format shows an inline error',
+        (tester) async {
+      final cast = buildService();
+      await show(tester, cast);
+
+      await tester.tap(find.text('手动输入地址'));
+      await tester.pump();
+      await tester.enterText(find.byType(TextField), 'bad address');
+      await tester.pump();
+      // The keyboard done action submits exactly like the 连接 button.
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(find.textContaining('地址格式不正确'), findsOneWidget);
+      await tester.tap(find.text('连接'));
+      await tester.pump();
+
+      expect(find.textContaining('地址格式不正确'), findsOneWidget);
+      // No connection attempt and the dialog stays open for correction.
+      expect(cast.device, isNull);
+      expect(cast.isConnected, isFalse);
+      expect(find.text('手动输入投屏设备'), findsOneWidget);
+      await cast.stopScan();
+    });
+
+    testWidgets('unreachable manual address keeps the dialog open',
+        (tester) async {
+      final cast = buildService(
+        fetchDescription: (_) async => throw StateError('conn refused'),
+      );
+      await show(tester, cast);
+
+      await tester.tap(find.text('手动输入地址'));
+      await tester.pump();
+      await tester.enterText(
+        find.byType(TextField),
+        '192.168.1.20:9197/description.xml',
+      );
+      await tester.pump();
+      await tester.tap(find.text('连接'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+
+      expect(find.textContaining('未找到可用的投屏设备'), findsOneWidget);
+      expect(cast.device, isNull);
+      expect(cast.isConnected, isFalse);
+      expect(find.text('手动输入投屏设备'), findsOneWidget);
+
+      await tester.tap(find.text('取消'));
+      await tester.pump();
+      // The popped dialog still plays its 150ms reverse transition before its
+      // route leaves the tree. pumpAndSettle cannot be used: the sheet below
+      // keeps an endlessly animating scanning spinner.
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('手动输入投屏设备'), findsNothing);
+      await cast.stopScan();
+    });
+
+    testWidgets('a valid manual address resolves and connects',
+        (tester) async {
+      final cast = buildService();
+      final result = await show(tester, cast);
+
+      await tester.tap(find.text('手动输入地址'));
+      await tester.pump();
+      await tester.enterText(
+        find.byType(TextField),
+        '127.0.0.1:18080/description.xml',
+      );
+      await tester.pump();
+      await tester.tap(find.text('连接'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(cast.status, CastStatus.connected);
+      expect(cast.device!.friendlyName, '红果鉴虚拟电视');
+      expect(
+        client.calls.first,
+        'setUri:http://127.0.0.1:9/local.mp4#第1集',
+      );
+      expect(client.calls, contains('play'));
+      expect(await result.future, isTrue);
+      await cast.disconnect();
+    });
   });
 }
