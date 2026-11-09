@@ -177,6 +177,64 @@ void main() {
       );
     });
 
+    test(
+        'loopback-only mode skips multicast targets while still receiving '
+        'unicast replies', () async {
+      final receiver =
+          await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(receiver.close);
+      final gotSearch = Completer<Datagram>();
+      late StreamSubscription sub;
+      sub = receiver.listen((event) {
+        if (event == RawSocketEvent.read) {
+          final dg = receiver.receive();
+          if (dg != null && !gotSearch.isCompleted) gotSearch.complete(dg);
+        }
+      });
+      addTearDown(sub.cancel);
+
+      // Multicast target present but disabled (the iOS loopback self-test
+      // configuration): discovery must still complete over loopback.
+      final transport = await IoCastSsdpTransport.create(
+        enableLinkLocalMulticast: false,
+        targets: [
+          SsdpTarget('127.0.0.1', receiver.port),
+          const SsdpTarget('239.255.255.250', 190),
+        ],
+      );
+      addTearDown(transport.dispose);
+
+      final replyFuture = transport.replies.first;
+      transport.search();
+
+      final datagram = await gotSearch.future.timeout(const Duration(seconds: 3));
+      expect(utf8.decode(datagram.data), startsWith('M-SEARCH * HTTP/1.1'));
+
+      receiver.send(
+        utf8.encode([
+          'HTTP/1.1 200 OK',
+          'ST: $mediaRendererDeviceType',
+          'LOCATION: http://127.0.0.1:18080/description.xml',
+          '',
+          '',
+        ].join('\r\n')),
+        InternetAddress.loopbackIPv4,
+        transport.port,
+      );
+
+      final reply = await replyFuture.timeout(const Duration(seconds: 3));
+      expect(
+        parseSsdpHeaders(reply.data)?['location'],
+        'http://127.0.0.1:18080/description.xml',
+      );
+    });
+
+    test('link-local multicast is enabled by default off iOS', () async {
+      final transport = await IoCastSsdpTransport.create(targets: const []);
+      addTearDown(transport.dispose);
+      expect(transport.enableLinkLocalMulticast, !Platform.isIOS);
+    });
+
     test('forwards socket stream errors onto the reply stream', () async {
       final socket =
           await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);

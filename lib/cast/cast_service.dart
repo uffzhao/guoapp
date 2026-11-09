@@ -17,10 +17,14 @@ typedef CastDlnaClientFactory = DlnaClient Function(CastDevice device);
 /// Orchestrates DLNA casting: discovery, connect, 1s status polling, media
 /// resolution for episode switches, transport controls and teardown.
 ///
-/// The first episode reuses the local [PlaybackSession]'s [PlaybackPlan]
-/// (borrowed: this service never releases that session). Plans resolved by
-/// [next] for subsequent episodes are cast-owned and released on episode
-/// switch, disconnect and dispose, so the Go session pool (max 8) never leaks.
+/// The first episode normally reuses the local [PlaybackSession]'s
+/// [PlaybackPlan] (borrowed: this service never releases that session).
+/// A borrowed session whose Go proxy fell back to encrypted passthrough
+/// (non-empty [PlaybackPlan.decryptionKey], meant for libmpv only) cannot be
+/// decoded by the TV's AVPlayer, so a fresh cast-owned plan is re-resolved
+/// instead. Plans resolved by [next] for subsequent episodes are cast-owned
+/// and released on episode switch, disconnect and dispose, so the Go session
+/// pool (max 8) never leaks.
 class CastService extends ChangeNotifier {
   CastService({
     required this._repository,
@@ -137,16 +141,42 @@ class CastService extends ChangeNotifier {
       return false;
     }
 
+    // The TV (AVPlayer) only decodes plaintext. A non-empty decryptionKey
+    // marks a Go session that fell back to encrypted passthrough for the
+    // local libmpv player; hand that URL to the TV would fail to decode.
+    // Re-resolve a fresh cast-owned session instead (its proxy prepare may
+    // succeed), and abort with a clear message if it cannot serve plaintext.
+    var castPlan = plan;
+    var castOwnedPlan = false;
+    if (castPlan.decryptionKey.isNotEmpty) {
+      final resolved = await _resolveCastable(
+        drama: drama,
+        episode: episodes[index],
+        generation: generation,
+        unsupportedMessage: '当前集暂不支持投屏，请稍后重试或换一集',
+      );
+      if (resolved == null) return false;
+      castPlan = resolved;
+      castOwnedPlan = true;
+    }
+
     final client = _clientFactory(device);
     _client = client;
     _device = device;
 
     try {
-      await client.setUri(plan.url, title: episodes[index].title);
-      if (_stale(generation)) return false;
+      await client.setUri(castPlan.url, title: episodes[index].title);
+      if (_stale(generation)) {
+        if (castOwnedPlan) await _repository.release(castPlan.session);
+        return false;
+      }
       await client.play();
-      if (_stale(generation)) return false;
+      if (_stale(generation)) {
+        if (castOwnedPlan) await _repository.release(castPlan.session);
+        return false;
+      }
     } on Object {
+      if (castOwnedPlan) await _repository.release(castPlan.session);
       if (_stale(generation)) return false;
       client.close();
       if (identical(_client, client)) {
@@ -160,7 +190,8 @@ class CastService extends ChangeNotifier {
     _drama = drama;
     _episodes = episodes;
     _index = index;
-    _plan = plan;
+    _plan = castPlan;
+    if (castOwnedPlan) _ownedSessions.add(castPlan.session);
     _position = Duration.zero;
     _duration = null;
     _transport = null;
@@ -180,6 +211,42 @@ class CastService extends ChangeNotifier {
     _status = CastStatus.idle;
     _errorMessage = null;
     notifyListeners();
+  }
+
+  /// Resolves a fresh cast-owned [PlaybackPlan] and verifies its Go proxy
+  /// serves plaintext MP4 (empty [PlaybackPlan.decryptionKey]). Unsupported
+  /// or empty plans are released immediately. Returns null after entering
+  /// the appropriate error state (or when superseded by a newer generation);
+  /// callers must treat null as "do not touch the renderer".
+  Future<PlaybackPlan?> _resolveCastable({
+    required Drama drama,
+    required Episode episode,
+    required int generation,
+    required String unsupportedMessage,
+  }) async {
+    final PlaybackPlan resolved;
+    try {
+      resolved = await _repository.resolve(drama, episode);
+    } on Object catch (error) {
+      if (!_stale(generation)) {
+        _enterError(
+          error is AppFailure ? error.message : '无法获取投屏播放地址',
+        );
+      }
+      return null;
+    }
+    if (_stale(generation)) {
+      await _repository.release(resolved.session);
+      return null;
+    }
+    if (resolved.url.isEmpty || resolved.decryptionKey.isNotEmpty) {
+      if (resolved.session.isNotEmpty) {
+        await _repository.release(resolved.session);
+      }
+      if (!_stale(generation)) _enterError(unsupportedMessage);
+      return null;
+    }
+    return resolved;
   }
 
   /// Stops polling, optionally sends Stop, closes the client and releases all
@@ -320,6 +387,15 @@ class CastService extends ChangeNotifier {
     }
     if (_stale(generation) || !identical(_client, client)) {
       await _repository.release(plan.session);
+      return false;
+    }
+    // The TV cannot decode an encrypted-passthrough session: keep the
+    // current episode on the renderer and report the switch as unsupported.
+    if (plan.url.isEmpty || plan.decryptionKey.isNotEmpty) {
+      await _repository.release(plan.session);
+      if (!_stale(generation)) {
+        _enterError('下一集暂不支持投屏，请稍后重试或换一集');
+      }
       return false;
     }
 

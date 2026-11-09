@@ -143,6 +143,7 @@ class _CastRepository extends FakeRepository {
   final List<int> resolveIndices = <int>[];
   Object? resolveFailure;
   Completer<void>? resolveGate;
+  bool resolveFallback = false;
   int plans = 0;
 
   @override
@@ -159,6 +160,9 @@ class _CastRepository extends FakeRepository {
     return PlaybackPlan(
       url: 'http://127.0.0.1:9/cast-$plans.mp4',
       session: 'cast-session-$plans',
+      // Non-empty key models a Go session that fell back to encrypted
+      // passthrough (AVPlayer cannot decode it, libmpv uses the key).
+      decryptionKey: resolveFallback ? '11223344' : '',
     );
   }
 
@@ -212,8 +216,13 @@ void main() {
   PlaybackPlan plan({
     String session = 'local-session',
     String url = 'http://127.0.0.1:9/local.mp4',
+    String decryptionKey = '',
   }) =>
-      PlaybackPlan(url: url, session: session);
+      PlaybackPlan(
+        url: url,
+        session: session,
+        decryptionKey: decryptionKey,
+      );
 
   Future<bool> connect(
     CastService service, {
@@ -394,6 +403,94 @@ void main() {
       expect(first.closed, isTrue);
       expect(service.device!.udn, 'uuid:b');
       expect(service.status, CastStatus.connected);
+    });
+  });
+
+  group('encrypted session cast guard', () {
+    test('borrows the local session without resolving when it serves plaintext',
+        () async {
+      final service = build();
+      final connected = await connect(service, withPlan: plan());
+
+      expect(connected, isTrue);
+      expect(repository.resolveIndices, isEmpty);
+      expect(
+        activeClient!.calls.first,
+        'setUri:http://127.0.0.1:9/local.mp4#第1集',
+      );
+    });
+
+    test('re-resolves a fresh session when the local one fell back to '
+        'encrypted passthrough and casts the plaintext plan', () async {
+      final service = build();
+      final connected = await connect(
+        service,
+        withPlan: plan(decryptionKey: 'aabbccdd'),
+      );
+
+      expect(connected, isTrue);
+      expect(repository.resolveIndices, [1]);
+      expect(service.currentUrl, 'http://127.0.0.1:9/cast-1.mp4');
+      expect(
+        activeClient!.calls.first,
+        'setUri:http://127.0.0.1:9/cast-1.mp4#第1集',
+      );
+      // Re-resolved plan is cast-owned: released on disconnect; the
+      // borrowed local session is never touched.
+      await service.disconnect();
+      expect(repository.releases, ['cast-session-1']);
+    });
+
+    test('fails without touching the renderer when the fresh session is '
+        'still encrypted, and releases it', () async {
+      repository.resolveFallback = true;
+      final service = build();
+
+      final connected = await connect(
+        service,
+        withPlan: plan(decryptionKey: 'aabbccdd'),
+      );
+
+      expect(connected, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.errorMessage, isNotEmpty);
+      expect(clients, isEmpty);
+      expect(repository.releases, ['cast-session-1']);
+    });
+
+    test('surfaces the resolve failure for an encrypted local session',
+        () async {
+      repository.resolveFailure = 'network';
+      final service = build();
+
+      final connected = await connect(
+        service,
+        withPlan: plan(decryptionKey: 'aabbccdd'),
+      );
+
+      expect(connected, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.errorMessage, isNotEmpty);
+      expect(clients, isEmpty);
+    });
+
+    test('disconnect during the fallback re-resolve releases the late plan',
+        () async {
+      repository.resolveGate = Completer<void>();
+      final service = build();
+
+      final pending = connect(
+        service,
+        withPlan: plan(decryptionKey: 'aabbccdd'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await service.disconnect();
+      repository.resolveGate!.complete();
+
+      expect(await pending, isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(repository.releases, contains('cast-session-1'));
+      expect(service.status, CastStatus.idle);
     });
   });
 
@@ -581,6 +678,26 @@ void main() {
       expect(service.status, CastStatus.error);
       expect(activeClient!.calls.where((c) => c.startsWith('setUri')),
           hasLength(1));
+    });
+
+    test('does not switch to a next episode served as encrypted passthrough',
+        () async {
+      final service = build();
+      await connect(service);
+      repository.resolveFallback = true;
+
+      final advanced = await service.next();
+
+      expect(advanced, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.episodeIndex, 0);
+      expect(service.currentUrl, 'http://127.0.0.1:9/local.mp4');
+      // Renderer keeps the current episode; the unusable plan is released.
+      expect(
+        activeClient!.calls.where((c) => c.startsWith('setUri')),
+        hasLength(1),
+      );
+      expect(repository.releases, ['cast-session-1']);
     });
 
     test('releases the freshly resolved plan if SetAVTransportURI fails',

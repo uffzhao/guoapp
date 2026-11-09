@@ -28,6 +28,10 @@ public final class CastAVPlayerEngine: CastMediaEngine {
     private var durationObserver: NSKeyValueObservation?
     private var rateObserver: NSKeyValueObservation?
     private var tornDown = false
+    /// DLNA Play intent for the current item. AVPlayer may surface a
+    /// transient `.failed` before `.readyToPlay`; once playable again we
+    /// must re-assert play instead of wedging in STOPPED.
+    private var wantsToPlay = false
 
     public init() {
         player.actionAtItemEnd = .pause
@@ -120,17 +124,31 @@ public final class CastAVPlayerEngine: CastMediaEngine {
                 snapshot.position = 0
                 snapshot.duration = 0
             }
+            self.wantsToPlay = false
         }
     }
 
     private func handleItemStatus(_ status: AVPlayerItem.Status) {
         switch status {
         case .readyToPlay:
+            // Re-assert an in-flight Play if the item flickered failed→ready
+            // or Play arrived before the item was ready.
+            if wantsToPlay && player.timeControlStatus != .playing {
+                player.play()
+            }
             update { snapshot in
-                if snapshot.state == .transitioning { snapshot.state = .stopped }
+                if self.wantsToPlay {
+                    snapshot.state = .playing
+                } else if snapshot.state == .transitioning {
+                    snapshot.state = .stopped
+                }
             }
         case .failed:
-            update { snapshot in snapshot.state = .stopped }
+            update { snapshot in
+                // With a pending Play intent keep TRANSITIONING so a later
+                // readyToPlay can (re)start instead of wedging in STOPPED.
+                snapshot.state = self.wantsToPlay ? .transitioning : .stopped
+            }
         case .unknown:
             break
         @unknown default:
@@ -144,6 +162,7 @@ public final class CastAVPlayerEngine: CastMediaEngine {
             #if os(iOS)
             self.configureAudioSession()
             #endif
+            self.wantsToPlay = true
             self.player.play()
             self.update { snapshot in
                 if snapshot.mediaURL != nil { snapshot.state = .playing }
@@ -154,6 +173,7 @@ public final class CastAVPlayerEngine: CastMediaEngine {
     public func pause() {
         DispatchQueue.main.async { [weak self] in
             self?.player.pause()
+            self?.wantsToPlay = false
             self?.update { snapshot in
                 if snapshot.mediaURL != nil { snapshot.state = .paused }
             }
@@ -163,6 +183,7 @@ public final class CastAVPlayerEngine: CastMediaEngine {
     public func stop() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.wantsToPlay = false
             self.player.pause()
             self.player.seek(to: .zero)
             self.update { snapshot in
@@ -203,6 +224,7 @@ public final class CastAVPlayerEngine: CastMediaEngine {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.tornDown else { return }
             self.tornDown = true
+            self.wantsToPlay = false
             if let token = self.timeObserver { self.player.removeTimeObserver(token) }
             self.timeObserver = nil
             self.statusObserver?.invalidate()

@@ -40,16 +40,27 @@ typedef SsdpTransportFactory = Future<CastSsdpTransport> Function();
 
 /// `dart:io` SSDP transport bound to loopback.
 ///
-/// Multicast is sent best-effort: on iOS a missing Multicast entitlement makes
-/// that send fail, which is swallowed so loopback discovery still works.
+/// Loopback probes (the on-device virtual TV) are sent and received on the
+/// primary socket. Link-local multicast is best effort only: without Apple's
+/// Multicast Networking entitlement, an iOS multicast send fails
+/// asynchronously (`EADDRNOTAVAIL`) **on the sending socket**, and that async
+/// error starves the same socket of subsequent read events — which would
+/// silently break loopback reply reception. Multicast therefore (a) is
+/// disabled by default on iOS until real-LAN discovery adds the entitlement,
+/// and (b) on other platforms is sent from an isolated throwaway socket whose
+/// failures can never poison the primary receive socket.
 class IoCastSsdpTransport implements CastSsdpTransport {
-  IoCastSsdpTransport._(this._socket, this.targets);
+  IoCastSsdpTransport._(this._socket, this.targets, this._enableMulticast);
 
   final RawDatagramSocket _socket;
   final List<SsdpTarget> targets;
+  final bool _enableMulticast;
   final StreamController<SsdpReply> _controller =
       StreamController<SsdpReply>.broadcast();
   StreamSubscription<RawSocketEvent>? _sub;
+
+  /// Whether link-local multicast probes are emitted by this transport.
+  bool get enableLinkLocalMulticast => _enableMulticast;
 
   int get port => _socket.port;
 
@@ -57,13 +68,19 @@ class IoCastSsdpTransport implements CastSsdpTransport {
     List<SsdpTarget>? targets,
     RawDatagramSocket? socket,
     Stream<RawSocketEvent>? events,
+    bool? enableLinkLocalMulticast,
   }) async {
     final s = socket ??
         await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
-    final transport = IoCastSsdpTransport._(s, targets ?? defaultSsdpTargets);
+    final multicast = enableLinkLocalMulticast ?? !Platform.isIOS;
+    final transport = IoCastSsdpTransport._(
+        s, targets ?? defaultSsdpTargets, multicast);
     transport._wire(events ?? s);
     return transport;
   }
+
+  static bool _isLoopbackHost(String host) =>
+      host == InternetAddress.loopbackIPv4.address || host == 'localhost';
 
   void _wire(Stream<RawSocketEvent> events) {
     _sub = events.listen((event) {
@@ -86,6 +103,14 @@ class IoCastSsdpTransport implements CastSsdpTransport {
   @override
   void search({String st = mediaRendererDeviceType, int mx = 2}) {
     for (final target in targets) {
+      final loopback = _isLoopbackHost(target.host);
+      if (!loopback) {
+        if (!_enableMulticast) continue;
+        // Isolated socket: an async multicast send failure must never reach
+        // the primary socket whose read events carry loopback replies.
+        unawaited(_sendMulticastIsolated(target, st: st, mx: mx));
+        continue;
+      }
       try {
         final message = utf8.encode(buildMSearch(
           host: target.host,
@@ -95,8 +120,37 @@ class IoCastSsdpTransport implements CastSsdpTransport {
         ));
         _socket.send(message, InternetAddress(target.host), target.port);
       } on Object {
-        // Best-effort target (typically multicast without entitlement).
+        // Swallow: a failed probe must not break the remaining targets.
       }
+    }
+  }
+
+  /// Sends one multicast M-SEARCH on a short-lived, independently bound
+  /// socket. Every failure (missing entitlement, local-network denial, bad
+  /// route) is swallowed here so loopback discovery stays unaffected.
+  Future<void> _sendMulticastIsolated(
+    SsdpTarget target, {
+    required String st,
+    required int mx,
+  }) async {
+    RawDatagramSocket? socket;
+    StreamSubscription<RawSocketEvent>? sub;
+    try {
+      socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      sub = socket.listen((_) {}, onError: (_) {});
+      final message = utf8.encode(buildMSearch(
+        host: target.host,
+        port: target.port,
+        st: st,
+        mx: mx,
+      ));
+      socket.send(message, InternetAddress(target.host), target.port);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    } on Object {
+      // Expected without the Multicast Networking entitlement / permission.
+    } finally {
+      await sub?.cancel();
+      socket?.close();
     }
   }
 
