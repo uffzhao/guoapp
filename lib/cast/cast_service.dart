@@ -1,0 +1,431 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../core_bridge.dart';
+import '../models.dart';
+import 'cast_device.dart';
+import 'cast_discovery.dart';
+import 'cast_dlna_client.dart';
+
+/// High-level cast connection state consumed by the player UI.
+enum CastStatus { idle, scanning, connecting, connected, error }
+
+/// Builds the SOAP control client for a renderer. Overridden in tests.
+typedef CastDlnaClientFactory = DlnaClient Function(CastDevice device);
+
+/// Orchestrates DLNA casting: discovery, connect, 1s status polling, media
+/// resolution for episode switches, transport controls and teardown.
+///
+/// The first episode reuses the local [PlaybackSession]'s [PlaybackPlan]
+/// (borrowed: this service never releases that session). Plans resolved by
+/// [next] for subsequent episodes are cast-owned and released on episode
+/// switch, disconnect and dispose, so the Go session pool (max 8) never leaks.
+class CastService extends ChangeNotifier {
+  CastService({
+    required this._repository,
+    CastDiscovery? discovery,
+    CastDlnaClientFactory? clientFactory,
+    this.pollInterval = const Duration(seconds: 1),
+    this.maxPollFailures = 3,
+  }) : _discovery = discovery ?? CastDiscovery(),
+       _ownsDiscovery = discovery == null,
+       _clientFactory = clientFactory ?? _defaultClientFactory {
+    _discovery.addListener(_onDiscoveryChanged);
+  }
+
+  static DlnaClient _defaultClientFactory(CastDevice device) =>
+      DlnaClient(device);
+
+  final AppRepository _repository;
+  final CastDiscovery _discovery;
+  final bool _ownsDiscovery;
+  final CastDlnaClientFactory _clientFactory;
+  final Duration pollInterval;
+  final int maxPollFailures;
+
+  CastStatus _status = CastStatus.idle;
+  String? _errorMessage;
+  CastDevice? _device;
+  DlnaClient? _client;
+
+  Drama? _drama;
+  List<Episode>? _episodes;
+  int _index = -1;
+  PlaybackPlan? _plan;
+  final Set<String> _ownedSessions = <String>{};
+
+  Duration _position = Duration.zero;
+  Duration? _duration;
+  DlnaTransportState? _transport;
+  int _volume = 0;
+
+  Timer? _pollTimer;
+  int _generation = 0;
+  int _pollFailures = 0;
+  bool _disposed = false;
+  Future<void> _commands = Future<void>.value();
+
+  // --- State getters --------------------------------------------------------
+
+  CastStatus get status => _status;
+  String? get errorMessage => _errorMessage;
+  CastDevice? get device => _device;
+  bool get isConnected => _status == CastStatus.connected;
+  bool get isPlaying => _transport == DlnaTransportState.playing;
+
+  Duration get position => _position;
+  Duration? get duration => _duration;
+  DlnaTransportState? get transportState => _transport;
+  int get volume => _volume;
+
+  int get episodeIndex => _index;
+  String get episodeTitle =>
+      (_index >= 0 && _episodes != null && _index < _episodes!.length)
+      ? _episodes![_index].title
+      : '';
+  String? get currentUrl => _plan?.url;
+  bool get hasNext =>
+      _episodes != null && _index >= 0 && _index + 1 < _episodes!.length;
+
+  // --- Discovery ------------------------------------------------------------
+
+  List<CastDevice> get devices => _discovery.devices;
+  bool get scanning => _discovery.scanning;
+
+  Future<void> startScan() => _discovery.start();
+  Future<void> stopScan() => _discovery.stop();
+  Future<void> rescan() => _discovery.rescan();
+
+  void _onDiscoveryChanged() {
+    if (_discovery.scanning) {
+      if (_status == CastStatus.idle || _status == CastStatus.error) {
+        _status = CastStatus.scanning;
+        _errorMessage = null;
+      }
+    } else if (_status == CastStatus.scanning) {
+      _status = CastStatus.idle;
+    }
+    notifyListeners();
+  }
+
+  // --- Connect / disconnect -------------------------------------------------
+
+  Future<bool> connect({
+    required CastDevice device,
+    required PlaybackPlan plan,
+    required Drama drama,
+    required List<Episode> episodes,
+    required int index,
+  }) async {
+    if ((_status == CastStatus.connected ||
+            _status == CastStatus.connecting) &&
+        _device == device) {
+      return true;
+    }
+
+    await _discovery.stop();
+    await _shutdownClient(stopRenderer: true);
+
+    final generation = _generation;
+    _status = CastStatus.connecting;
+    _errorMessage = null;
+    notifyListeners();
+
+    if (plan.url.isEmpty) {
+      _enterError('当前剧集暂不可投屏');
+      return false;
+    }
+
+    final client = _clientFactory(device);
+    _client = client;
+    _device = device;
+
+    try {
+      await client.setUri(plan.url, title: episodes[index].title);
+      if (_stale(generation)) return false;
+      await client.play();
+      if (_stale(generation)) return false;
+    } on Object {
+      if (_stale(generation)) return false;
+      client.close();
+      if (identical(_client, client)) {
+        _client = null;
+        _device = null;
+      }
+      _enterError('无法连接投屏设备');
+      return false;
+    }
+
+    _drama = drama;
+    _episodes = episodes;
+    _index = index;
+    _plan = plan;
+    _position = Duration.zero;
+    _duration = null;
+    _transport = null;
+    _volume = 0;
+    _pollFailures = 0;
+    _status = CastStatus.connected;
+    notifyListeners();
+
+    _startPolling(generation);
+    await _poll(generation);
+    return true;
+  }
+
+  Future<void> disconnect() async {
+    if (_status == CastStatus.idle && _client == null) return;
+    await _shutdownClient(stopRenderer: true);
+    _status = CastStatus.idle;
+    _errorMessage = null;
+    notifyListeners();
+  }
+
+  /// Stops polling, optionally sends Stop, closes the client and releases all
+  /// cast-owned Go sessions. The first (borrowed) local session is untouched.
+  Future<void> _shutdownClient({required bool stopRenderer}) async {
+    _generation++;
+    _pollTimer?.cancel();
+    final client = _client;
+    if (client != null) {
+      if (stopRenderer) {
+        try {
+          await client.stop();
+        } on Object {
+          // Renderer may already be offline; teardown must still complete.
+        }
+      }
+      client.close();
+    }
+    await _releaseOwnedSessions();
+    _client = null;
+    _device = null;
+    _plan = null;
+    _drama = null;
+    _episodes = null;
+    _index = -1;
+    _position = Duration.zero;
+    _duration = null;
+    _transport = null;
+    _volume = 0;
+  }
+
+  Future<void> _releaseOwnedSessions() async {
+    if (_ownedSessions.isEmpty) return;
+    final sessions = _ownedSessions.toList();
+    _ownedSessions.clear();
+    for (final session in sessions) {
+      await _repository.release(session);
+    }
+  }
+
+  // --- Transport controls ---------------------------------------------------
+
+  Future<void> play() =>
+      _enqueue(() => _control((client) => client.play()));
+
+  Future<void> pause() =>
+      _enqueue(() => _control((client) => client.pause()));
+
+  Future<void> toggle() => _enqueue(() async {
+        final client = _client;
+        if (_status != CastStatus.connected || client == null) return;
+        final generation = _generation;
+        final DlnaTransportState state;
+        try {
+          state = await client.getTransportInfo();
+          if (_stale(generation)) return;
+          if (state == DlnaTransportState.playing) {
+            await client.pause();
+          } else {
+            await client.play();
+          }
+        } on Object {
+          if (!_stale(generation)) _enterError('设备未响应控制指令');
+        }
+      });
+
+  Future<void> seek(Duration position) => _enqueue(() async {
+        final client = _client;
+        if (_status != CastStatus.connected || client == null) return;
+        final generation = _generation;
+        _position = position;
+        notifyListeners();
+        try {
+          await client.seek(position);
+        } on Object {
+          if (!_stale(generation)) _enterError('设备未响应跳转指令');
+        }
+      });
+
+  Future<void> setVolume(int value) => _enqueue(() async {
+        final client = _client;
+        if (_status != CastStatus.connected || client == null) return;
+        final generation = _generation;
+        final clamped = value.clamp(0, 100);
+        _volume = clamped;
+        notifyListeners();
+        try {
+          await client.setVolume(clamped);
+        } on Object {
+          if (!_stale(generation)) _enterError('设备未响应音量指令');
+        }
+      });
+
+  Future<void> _control(
+    Future<void> Function(DlnaClient client) action,
+  ) async {
+    final client = _client;
+    if (_status != CastStatus.connected || client == null) return;
+    final generation = _generation;
+    try {
+      await action(client);
+    } on Object {
+      if (!_stale(generation)) _enterError('设备未响应控制指令');
+    }
+  }
+
+  /// Serialises SOAP commands so rapid UI interactions cannot reorder.
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    final next = _commands.catchError((Object _) {}).then((_) => action());
+    _commands = next.then((_) {}, onError: (_) {});
+    return next;
+  }
+
+  // --- Next episode ---------------------------------------------------------
+
+  Future<bool> next() => _enqueue(_next);
+
+  Future<bool> _next() async {
+    final client = _client;
+    if (_status != CastStatus.connected || client == null || !hasNext) {
+      return false;
+    }
+    final generation = _generation;
+    final drama = _drama!;
+    final episodes = _episodes!;
+    final nextIndex = _index + 1;
+
+    final PlaybackPlan plan;
+    try {
+      plan = await _repository.resolve(drama, episodes[nextIndex]);
+    } on Object catch (error) {
+      if (!_stale(generation)) {
+        _enterError(
+          error is AppFailure ? error.message : '无法获取下一集播放地址',
+        );
+      }
+      return false;
+    }
+    if (_stale(generation) || !identical(_client, client)) {
+      await _repository.release(plan.session);
+      return false;
+    }
+
+    try {
+      await client.setUri(plan.url, title: episodes[nextIndex].title);
+      if (_stale(generation)) {
+        await _repository.release(plan.session);
+        return false;
+      }
+      await client.play();
+      if (_stale(generation)) {
+        await _repository.release(plan.session);
+        return false;
+      }
+    } on Object {
+      await _repository.release(plan.session);
+      if (!_stale(generation)) _enterError('无法投放下一集');
+      return false;
+    }
+
+    final previous = _plan;
+    _plan = plan;
+    if (previous != null && _ownedSessions.remove(previous.session)) {
+      await _repository.release(previous.session);
+    }
+    _ownedSessions.add(plan.session);
+    _index = nextIndex;
+    _position = Duration.zero;
+    _duration = null;
+    _transport = DlnaTransportState.playing;
+    notifyListeners();
+    unawaited(_poll(generation));
+    return true;
+  }
+
+  // --- Polling --------------------------------------------------------------
+
+  void _startPolling(int generation) {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(
+      pollInterval,
+      (_) => unawaited(_poll(generation)),
+    );
+  }
+
+  Future<void> _poll(int generation) async {
+    final client = _client;
+    if (client == null || _status != CastStatus.connected ||
+        _stale(generation)) {
+      return;
+    }
+    try {
+      final info = await client.getPositionInfo();
+      if (_stale(generation) || _status != CastStatus.connected) return;
+      final transport = await client.getTransportInfo();
+      if (_stale(generation)) return;
+      final volume = await client.getVolume();
+      if (_stale(generation)) return;
+      _position = info.position;
+      _duration = info.duration;
+      _transport = transport;
+      _volume = volume;
+      _pollFailures = 0;
+      notifyListeners();
+    } on Object {
+      if (_stale(generation) || _status != CastStatus.connected) return;
+      _pollFailures++;
+      if (_pollFailures >= maxPollFailures) {
+        _enterError('与投屏设备的连接已中断');
+      }
+    }
+  }
+
+  // --- Internals ------------------------------------------------------------
+
+  bool _stale(int generation) => generation != _generation;
+
+  void _enterError(String message) {
+    _pollTimer?.cancel();
+    _status = CastStatus.error;
+    _errorMessage = message;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _generation++;
+    _pollTimer?.cancel();
+    _discovery.removeListener(_onDiscoveryChanged);
+    final client = _client;
+    if (client != null) {
+      unawaited(
+        Future(() async {
+          try {
+            await client.stop();
+          } on Object {
+            // Best-effort renderer teardown.
+          }
+          client.close();
+        }),
+      );
+    }
+    unawaited(_releaseOwnedSessions());
+    if (_ownsDiscovery) _discovery.dispose();
+    super.dispose();
+  }
+}

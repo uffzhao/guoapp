@@ -89,3 +89,20 @@
 - Files changed: ios/Runner/CastReceiver/{CastTVPlatformView,CastReceiverBridge}.swift（新）、CastVirtualReceiver.swift；ios/Runner/AppDelegate.swift；ios/Runner.xcodeproj/project.pbxproj（+8 行）；lib/cast/virtual_receiver_host.dart（新）；test/cast/virtual_receiver_host_test.dart（新）；AGENTS.md；.trae/specs/ios-screen-cast/{tasks,progress}.md。
 - 收尾：构建后把 pbxproj 还原为本任务的仅结构引用版本（剔除 pod install 集成段）、restore workspace data；ios/Podfile.lock 保持 untracked；验证产物在 gitignored build/。
 - Next steps: Task 5（CastService 编排：连接态/1s 轮询/媒体 resolve/release/play-pause-seek-next-volume，依赖已完成的 Task 2）与 Task 8（调试页+UiKitView+LocalStore 开关，依赖 Task 4）均可接续；Task 6/7 UI 依赖 Task 5。
+
+## Round 6
+
+- 完成 Task 5（CastService 投屏编排），纯 Dart 层，零 Go/CENC 改动、零新依赖。
+- 交付 lib/cast/cast_service.dart（ChangeNotifier，219 行）：
+  - 状态机 CastStatus{idle/scanning/connecting/connected/error}；发现委托 CastDiscovery（可注入），渲染器连接经可注入 CastDlnaClientFactory，便于单测打桩。
+  - connect(device, plan, drama/episode/index)：SetAVTransportURI(plan.url, title=episode.title) → Play → await 首次轮询成功才返回 true；随后默认每 1s 轮询 GetPositionInfo/GetTransportInfo/GetVolume。
+  - 控制：play/pause/toggle（toggle 先取新鲜 TransportInfo 再决策，不信缓存态）、seek(Duration)、setVolume(0–100)，均经 _enqueue 串行化 SOAP；seek/volume 乐观更新 UI，由周期轮询回读，不额外触发即时轮询（避免覆盖乐观态）。
+  - next()：经 AppRepository.resolve 解析下一集投屏专用 plan（不在本机播放器打开），SetAVTransportURI+Play 成功后 release 上一个 cast-owned 会话；无下一集返回 false。
+  - 会话所有权：首集复用借入的本机 PlaybackPlan（不 release，归 PlaybackSession）；仅 CastService 自行 resolve 的 plan 入 _ownedSessions，在切集成功后、断连、dispose、或陈旧/失败切换遗留时 release（Go 会话池上限 8）。
+  - 竞态：_generation 使陈旧 connect/next/poll 回调失效；连续 3 次（maxPollFailures 可配）轮询失败置 error；disconnect 尽力 Stop → 关 client → release owned → 停轮询 → idle；dispose 幂等（_disposed 守卫）。
+- 测试 test/cast/cast_service_test.dart：30 例全绿，覆盖发现生命周期、连接/换设备重连、轮询刷新与失败阈值、play/pause/toggle、seek、音量、下一集、陈旧 resolve 竞态、断开、dispose、生产默认真实 loopback 构造。关键桩：_IdleSsdp/_NoopTransport/_FakeClient(extends DlnaClient)/_CastRepository(extends FakeRepository)，产出 127.0.0.1 cast-$n.mp4 与 cast-session-$n。
+- 质量门全绿：flutter analyze = No issues found；flutter test --coverage = 246/246（216+30）；新文件 lcov LF=219 LH=219 = 100%；cd native && go test -race ./... = ok core 41.3s。
+- 关键修复（TDD 过程）：connect 首次 _poll 未 await 导致位置恒零（改为 await）；toggle 用陈旧 _transport 发错指令（改为即时 getTransportInfo）；控制后即时轮询覆盖乐观 UI（移除，仅保留周期轮询）；dispose 后使用告警（加 _disposed 幂等守卫）。
+- Files changed: lib/cast/cast_service.dart（新）、test/cast/cast_service_test.dart（新）、.trae/specs/ios-screen-cast/{tasks,progress}.md。
+- 收尾：ios/Podfile.lock 保持 untracked；无 pbxproj/workspace 改动。
+- Next steps: Task 6（TV 按钮 + 设备列表弹窗：PlaybackSession 暴露只读 currentPlan、投屏时暂停本机、竖/横屏播放页加入口、lib/ui/cast/cast_sheets.dart，依赖 Task 5 已满足）；其后 Task 7 控制面板、Task 8 诊断页虚拟电视开关 + UiKitView、Task 9 真机端到端。

@@ -82,7 +82,7 @@
 
 ---
 
-## [ ] Task 5: CastService 投屏编排（连接/状态/媒体解析/控制/断开）
+## [x] Task 5: CastService 投屏编排（连接/状态/媒体解析/控制/断开）
 - **Priority**: high
 - **Depends On**: Task 2
 - **Description**:
