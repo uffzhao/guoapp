@@ -23,7 +23,7 @@
 
 ---
 
-## [ ] Task 2: Dart DLNA 发送端内核（SSDP 发现 + SOAP 客户端）
+## [x] Task 2: Dart DLNA 发送端内核（SSDP 发现 + SOAP 客户端）
 - **Priority**: high
 - **Depends On**: Task 1
 - **Description**:

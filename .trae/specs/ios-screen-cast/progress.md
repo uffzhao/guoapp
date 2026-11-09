@@ -36,3 +36,19 @@
 - Files changed: ios/Runner/Info.plist、AGENTS.md（提交）；.trae/specs/ios-screen-cast/{spec,tasks,progress}.md。
 - 收尾：`git restore` pod install 产生的 project.pbxproj（+113 行 Pods 集成）与 contents.xcworkspacedata；ios/Podfile.lock 保持 untracked；无 CENC/播放链路改动。
 - Next steps: Task 2（Dart DLNA 发送端内核 SSDP+SOAP，纯 dart:io + 可注入假端点单测）与 Task 3（iOS Swift 虚拟接收器，无 UI）可并行起步，二者均仅依赖已完成的 Task 1。
+
+## Round 3
+
+- 完成 Task 2（Dart DLNA 发送端内核：SSDP 发现 + SOAP 客户端），纯 dart:io、零第三方依赖、未 vendor 任何参考源码，全部按 UPnP 契约独立实现；无 Go/CENC 改动。
+- 交付文件（lib/cast/，package duanju_app）：
+  - cast_device.dart：CastDevice 不可变模型（usn/udn/friendlyName/manufacturer/modelName/deviceType/location/baseUrl/avTransportControlUrl/renderingControlUrl?，== /hashCode 按 udn+AVT URL，hasRenderingControl/isMediaRenderer）。
+  - cast_protocol.dart：formatRelTime/parseRelTime（HH:MM:SS 四舍五入、空/NOT_IMPLEMENTED 归 null）；手写小型 XML 解析器 XmlElement（local-name 匹配、递归 text）；SOAP envelope/DIDL-Lite 构建与 fault 解析；SSDP M-SEARCH 构建、头解析；parseDeviceDescription（拒绝非 MediaRenderer/缺 UDN/缺 AVTransport，相对 controlURL 经 URLBase/location 补全）。
+  - cast_dlna_client.dart：SoapTransport 抽象 + HttpSoapTransport（text/xml、SOAPAction、错误归一化、超时）；DlnaClient 提供 setUri/play/pause/stop/seek(REL_TIME)/getPositionInfo/getTransportInfo/setVolume(0-100,Master)/getVolume/setMute/getMute/close。
+  - cast_discovery.dart：CastDiscovery(ChangeNotifier) 经 RawDatagramSocket 发 M-SEARCH（loopback 127.0.0.1:19001 必做 + 多播 239.255.255.250:1900 尽力而为、失败静默），generation 丢弃迟到应答，UDN/location 双去重，start/stop/rescan，ssdp 与 description fetcher 均可注入；真实 IO 实现随 dispose 释放 socket/HttpClient。
+- 测试（test/cast/，4 文件 68 例）：协议报文断言（SOAPACTION、CurrentURI、REL_TIME、Master 音量、DIDL）、时间换算边界、GetPositionInfo/GetTransportInfo/GetVolume XML 解析、假 SSDP+假描述去重/迟到丢弃/扫描生命周期，以及真实 loopback HTTP/UDP 集成（往返 SOAP、404/404-500/fault、connect refused、ftp scheme、只收不答超时、UDP 单播应答、socket error 透传、真实 discovery 空扫与 dispose）。
+- 覆盖率：lib/cast 四文件 430/430 行 = 100.0%（lcov 逐行核对零未覆盖）。
+- 本轮修复的潜在缺陷：XML 顶层声明分支原匹配 `<![` 无法命中真实 `<!DOCTYPE ...>`（DOCTYPE 被误解析为名为 `!DOCTYPE` 的包裹根元素，既有测试因递归 find 假绿）；改为匹配 `<!` 并强化测试断言真实根元素名为 root。
+- 质量门全绿：`flutter analyze` = No issues found；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` = 205/205（基线 137 + 投屏 68）；`cd native && go test -race -count=1 ./...` = ok core 40.9s。
+- Files changed: lib/cast/{cast_device,cast_protocol,cast_dlna_client,cast_discovery}.dart；test/cast/{cast_protocol,cast_dlna_client,cast_discovery,cast_io_transport}_test.dart；.trae/specs/ios-screen-cast/{tasks,progress}.md。
+- 收尾：未改 pbxproj/workspace；ios/Podfile.lock 保持 untracked。
+- Next steps: Task 3（iOS Swift 虚拟电视接收器 SSDP 19001 + HTTP 18080 + AVPlayer，无 UI，可独立并行）与 Task 5（CastService 编排：连接态/轮询/媒体解析/release）均可接续；UI（Task 6-8）依赖 Task 5。
