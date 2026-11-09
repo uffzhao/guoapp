@@ -1,0 +1,188 @@
+# iOS 投屏（DLNA）能力 + 本机虚拟电视接收器 - The Implementation Plan (Decomposed and Prioritized Task List)
+
+> 说明：本轮以同一台 iPhone 上「发送端 ↔ 本机虚拟电视（loopback）」闭环为验收目标。数据面复用现有 Go loopback 明文代理 URL，**不改冻结的 CENC 代码**；新增代码集中在 Dart 投屏控制面、Flutter UI、iOS Swift 接收器与 PlatformView。实施期可用 subagent 分三线并行：① Dart DLNA 发送端内核（Task 2/5）② iOS Swift 接收器（Task 3/4）③ Flutter 入口与面板 UI（Task 6/7/8）。
+
+---
+
+## [x] Task 1: Project Setup and Environment Configuration
+- **Priority**: high
+- **Depends On**: None
+- **Description**:
+  - Brownfield 环境核验：`export PATH="$HOME/flutter/bin:/opt/homebrew/bin:$PATH"`；确认 Flutter 3.47.9、Go 1.27、Xcode 27、真机 `00008110-001A40DA01D9401E` 可达；记录基线 `flutter analyze`（0 issue）、`flutter test`（137 通过）、`cd native && go test -race ./...` 全绿。
+  - 核验 iOS 构建链：`python3 scripts/build_ios.py --core-only` 产出 `DuanjuCore.xcframework`，`python3 scripts/build_ios.py` 产出 unsigned IPA（沿用 AGENTS.md iOS 章节）。
+  - 规划新增目录：`lib/cast/`（发送端内核）、`lib/ui/cast/`（设备列表/控制面板）、`ios/Runner/CastReceiver/`（Swift 接收器，加入 Runner target）。
+  - 更新 [AGENTS.md](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/AGENTS.md)：新增「投屏（DLNA）与本机虚拟电视」章节，写明 loopback 端口约定（UDP 19001 / HTTP 18080）、数据面复用 `PlaybackPlan.url`、禁止改 CENC、接收器重写隔离、签名/pbxproj 改动不提交。
+  - Info.plist 基线改动：新增 `NSLocalNetworkUsageDescription`（说明文案）与 `NSBonjourServices`（占位，供后续真实局域网）；保留现有 ATS `NSAllowsLocalNetworking=true`；**不**加 Multicast entitlement（loopback 不需要）。
+- **Acceptance Criteria Addressed**: AC-9（基线门），并为 AC-8/AC-13 做权限准备
+- **Test Requirements**:
+  - `programmatic` TR-1.1: 三条质量门命令在改动前即全绿（记录基线输出）
+  - `programmatic` TR-1.2: `build_ios.py` 两步成功，IPA/xcframework 校验通过
+  - `programmatic` TR-1.3: AGENTS.md 含投屏章节；Info.plist 含两个本地网络键且 `NSAllowsLocalNetworking` 仍为 true
+  - `human-judgment` TR-1.4: 目录划分与现有 `lib/ui`、`ios/Runner` 约定一致
+- **Notes**: pbxproj 仅因加入 Swift 文件而变更（文件引用），签名相关改动提交前依旧 `git restore`；不要 `pod install` 新第三方依赖。
+
+---
+
+## [ ] Task 2: Dart DLNA 发送端内核（SSDP 发现 + SOAP 客户端）
+- **Priority**: high
+- **Depends On**: Task 1
+- **Description**:
+  - `lib/cast/cast_device.dart`：`CastDevice` 模型（usn/udn、friendlyName、manufacturer、baseUrl、avTransportControlUrl、renderingControlUrl、location）。
+  - `lib/cast/cast_discovery.dart`：用 `RawDatagramSocket` 发送 SSDP `M-SEARCH`（`ST=urn:schemas-upnp-org:device:MediaRenderer:1`，`MAN="ssdp:discover"`，`MX`）；loopback 单播 `127.0.0.1:19001` 必做，多播 `239.255.255.250:1900` 尽力而为并捕获无权限异常；监听应答、解析 `LOCATION`；用 `HttpClient` GET 描述 XML，解析 `device.friendlyName/UDN` 与 `service`（AVTransport/RenderingControl 的 `controlURL`/`SCPDURL`，相对 URL 按 baseUrl 补全）；按 UDN 去重；提供 `start()/stop()/rescan()` 与设备流。
+  - `lib/cast/cast_dlna_client.dart`：构造 SOAP envelope（`SOAPACTION` 头 + 正确 serviceType），实现 `setUri(url,metadata)`、`play()`、`pause()`、`stop()`、`seek(REL_TIME)`、`setVolume(0–100)`、`getPositionInfo()`（TrackDuration/RelTime）、`getTransportInfo()`（State）、`getVolume()`；含秒↔`HH:MM:SS` 与 DIDL-Lite metadata 工具。
+  - 全部网络原语可注入（便于假端点测试），不依赖真机。
+  - **重写隔离**：不拷贝 BDByteCast 代码，仅按 UPnP 契约自行实现。
+- **Acceptance Criteria Addressed**: AC-2、AC-4、AC-5、AC-7（协议层）
+- **Test Requirements**:
+  - `programmatic` TR-2.1: 给定假 SSDP 应答 + 假描述 XML，能解析出 1 台 USN 唯一、controlURL 正确的 MediaRenderer；重复广播不产生重复设备
+  - `programmatic` TR-2.2: SOAP 动作的 action 名/`SOAPACTION`/入参（CurrentURI、Target=REL_TIME、DesiredVolume、Channel=Master）符合契约，单测断言报文
+  - `programmatic` TR-2.3: `秒 ↔ HH:MM:SS` 边界正确（0、不足 1 小时、带小数位置四舍五入）
+  - `programmatic` TR-2.4: GetPositionInfo/GetTransportInfo/GetVolume 的 XML 响应能解析为结构化结果
+  - `human-judgment` TR-2.5: 代码与既有 Dart 风格一致、无第三方依赖
+- **Notes**: 多播在 iOS 无 entitlement 时失败必须静默降级到 loopback 单播，不得阻断发现。
+
+---
+
+## [ ] Task 3: iOS Swift 虚拟电视接收器（SSDP + DLNA SOAP + AVPlayer，无 UI）
+- **Priority**: high
+- **Depends On**: Task 1
+- **Description**:
+  - 在 `ios/Runner/CastReceiver/` 新增 Swift（可与 Task 2 并行）：
+    - `CastVirtualReceiver.swift`（生命周期单例：`start()/stop()`，幂等，全局至多一个实例）。
+    - SSDP 应答器：UDP 仅绑 `127.0.0.1:19001`，只接受 loopback 来源；响应匹配 MediaRenderer 的 `M-SEARCH`，回带 `LOCATION: http://127.0.0.1:18080/description.xml`。
+    - HTTP 服务 `127.0.0.1:18080`（用 Swift NWBListener 或轻量 HTTP 实现，不引第三方）：提供 `/description.xml`（`urn:schemas-upnp-org:device:MediaRenderer:1`，含 AVTransport:1 与 RenderingControl:1）、`/service/avtransport.xml`、rendering SCPD；control 路径 `/control/avtransport` 与 `/control/rendering`。
+    - SOAP 处理：`SetAVTransportURI`（保存 CurrentURI，准备 AVPlayer）、`Play`、`Pause`、`Stop`、`Seek`（仅 REL_TIME）、`GetPositionInfo`（回 TrackDuration/RelTime）、`GetTransportInfo`（PLAYING/PAUSED/STOPPED）、`SetVolume/GetVolume`（0–100，Master）、`SetMute/GetMute`。
+    - 播放：AVPlayer 加载 CurrentURI（即 Go loopback 明文 MP4），支持服务端 Range；将播放状态/位置/音量变化通过回调对外暴露（供 Task 4 叠加层）。
+    - `stop()` 关闭 SSDP/HTTP、释放 AVPlayer、释放端口；可再次 `start()`。
+  - **重写隔离**：参考 screen_cast_virtual_receiver 的协议契约，用 Swift 独立实现，不搬 KMP 源码，不引入 Kotlin/Gradle 工具链。
+- **Acceptance Criteria Addressed**: AC-3（播放内核）、AC-8（启停/端口）、AC-13
+- **Test Requirements**:
+  - `programmatic` TR-3.1: start 后 `127.0.0.1:19001/18080` 可连通，stop 后端口关闭（可经 Dart 集成探针或日志断言）
+  - `programmatic` TR-3.2: 对 `/description.xml` 与 control 端点发标准 DLNA 请求，返回的设备类型/serviceType/controlURL 正确；SetAVTransportURI→Play 后 AVPlayer `rate=1` 且位置推进
+  - `programmatic` TR-3.3: Seek/SetVolume 后 GetPositionInfo/GetVolume 回读符合（位置 ±2s、音量 ±3）
+  - `programmatic` TR-3.4: 重复 start 不产生重复监听；stop 后可重启
+  - `human-judgment` TR-3.5: Swift 代码组织清晰、与 AppDelegate 既有风格一致、无新增第三方依赖
+- **Notes**: 该任务可用独立 subagent 实现；先用 Dart/命令行对 loopback 端点做协议自检，再接入 PlatformView。
+
+---
+
+## [ ] Task 4: 接收器 PlatformView 内嵌 + MethodChannel + AppDelegate 注册
+- **Priority**: high
+- **Depends On**: Task 3
+- **Description**:
+  - 提供 `FlutterPlatformViewFactory`（viewType 如 `duanju/cast-virtual-tv`）：原生视图内含 AVPlayerLayer 的「电视框」+ 状态/位置/音量/剧集叠加层。
+  - 经 MethodChannel（如 `duanju/cast-receiver`）暴露 `start`/`stop`/`isRunning` 与状态流（position/duration/state/volume/mediaURL，可用 event channel 或定时回调）。
+  - 在 [AppDelegate.swift](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/ios/Runner/AppDelegate.swift) 的 `didInitializeImplicitEngine` 用现有 `registrar(forPlugin:)` 模式注册工厂与 channel；新 Swift 文件加入 Runner target（`import Flutter`；如需 bridging 头按现有工程配置处理）。
+- **Acceptance Criteria Addressed**: AC-8（嵌入 UI）、AC-3（画面承载）
+- **Test Requirements**:
+  - `programmatic` TR-4.1: Dart 侧 `UiKitView` 能创建原生视图并收到 start 成功/运行态
+  - `programmatic` TR-4.2: 离开承载页面/调用 stop 后平台视图与接收器被释放（无孤立 player/端口）
+  - `human-judgment` TR-4.3: 内嵌「电视」画面与叠加层布局美观、可读，无明显拉伸/裁切
+- **Notes**: 与 Dart 调试页（Task 8）联调；本任务只做原生承载与通道，Dart 页面在 Task 8。
+
+---
+
+## [ ] Task 5: CastService 投屏编排（连接/状态/媒体解析/控制/断开）
+- **Priority**: high
+- **Depends On**: Task 2
+- **Description**:
+  - `lib/cast/cast_service.dart`（`ChangeNotifier`，经 `AppScope` 或等价 DI 获取 `AppRepository`）：
+    - 持有发现器、当前设备、连接态（idle/scanning/connecting/connected/error）、传输态/位置/时长/音量（连接后约 1s 轮询 `GetPositionInfo/GetTransportInfo/GetVolume`，断开即停）。
+    - `startScan/stopScan/rescan`、`connect(device, currentPlan, drama/episode/index)`、`disconnect()`。
+    - 连接首集复用当前 `PlaybackSession` 的 `PlaybackPlan.url`（见 Task 6 暴露 getter）；「下一集」用 `repository.resolve(...)` 取投屏专用 plan（不在本机播放器打开），切集/断连时 `repository.release` 旧投屏会话。
+    - 高层控制：`play/pause/toggle`、`seek(秒)`、`next()`、`setVolume(0–100)`，内部调 `cast_dlna_client`。
+    - 竞态与错误：SOAP 超时/设备离线置 error；连接序号防陈旧回调；断连一律 Stop + release + 停轮询。
+  - 扩展 [core_bridge.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/core_bridge.dart)：**不新增 Go action**（loopback 复用现有 url/session/release）。
+- **Acceptance Criteria Addressed**: AC-3、AC-4、AC-5、AC-6、AC-7、AC-10、NFR-4
+- **Test Requirements**:
+  - `programmatic` TR-5.1: 用假 DLNA client + 假 repository 单测：connect 发 SetAVTransportURI+Play；轮询刷新位置/状态/音量
+  - `programmatic` TR-5.2: next() 解析下一集、发新 URI、并对旧投屏会话调用 release；无下一集时禁用
+  - `programmatic` TR-5.3: disconnect 发 Stop、停轮询、释放全部投屏会话、状态回 idle
+  - `programmatic` TR-5.4: 设备超时/离线产生 error 且不抛未捕获异常；扫描中退出无悬挂回调
+  - `human-judgment` TR-5.5: 状态机与命名清晰，便于 UI 层消费
+- **Notes**: 投屏专用会话与本机播放会话分离，避免抢占本机播放器；Go 会话上限 8，注意及时 release。
+
+---
+
+## [ ] Task 6: TV 按钮 + 设备列表弹窗
+- **Priority**: high
+- **Depends On**: Task 5
+- **Description**:
+  - [playback_session.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/playback_session.dart)：新增只读 `PlaybackPlan? get currentPlan => _plan;`（不改播放逻辑）；连接投屏时暂停本机（复用 `player.pause()`/`_playIntent` 既有路径，不破坏看门狗）。
+  - [portrait_player_page.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/player/portrait_player_page.dart#L569-L617) `_header()` 末尾（`FollowIcon` 后）加 `IconButton(Icons.tv_rounded)`；[landscape_player_page.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/player/landscape_player_page.dart#L642-L700) `_fullControls` 头部对称加入；仅 iOS 显示；据 CastService 连接态切换高亮。
+  - `lib/ui/cast/cast_sheets.dart`（设备列表部分）：复用既有底部弹窗风格，展示扫描中/设备列表（名称+类型）/空态/重扫/取消；点击设备调 `connect`。
+- **Acceptance Criteria Addressed**: AC-1、AC-2、AC-3（入口与连接动作）
+- **Test Requirements**:
+  - `programmatic` TR-6.1: widget 测试：TV 按钮存在（iOS 条件）、点击弹出设备列表；已连接态按钮高亮
+  - `programmatic` TR-6.2: 列表随发现流更新，点击设备触发 connect（注入假 CastService 断言调用）
+  - `human-judgment` TR-6.3: 竖/横屏按钮位置与控制层视觉一致、不遮挡标题
+- **Notes**: 弹窗样式参考 `playback_sheets.dart`；Android 入口本轮用 `Platform.isIOS` 关闭。
+
+---
+
+## [ ] Task 7: 投屏控制面板（播放/暂停/Seek/下一集/音量 + 状态回显）
+- **Priority**: high
+- **Depends On**: Task 5, Task 6
+- **Description**:
+  - 在 `lib/ui/cast/cast_sheets.dart` 增加连接后控制面板（连接成功后由设备列表切换或替换）：
+    - 顶部设备名 + 投屏中标识 + 断开按钮；
+    - 播放/暂停按钮（态来自轮询）；
+    - Seek 滑杆（位置/时长 `HH:MM:SS`，拖动松手发 seek）；
+    - 「下一集」按钮（`hasNext` 禁用态）；
+    - 音量滑杆（0–100，回读回填）；
+    - 错误/重连提示。
+  - 投屏期间本机播放保持暂停；断开后本机播放器处于确定暂停态（本轮默认不自动续播，开放问题跟踪）。
+- **Acceptance Criteria Addressed**: AC-4、AC-5、AC-6、AC-7、AC-10、AC-11(FR-11)
+- **Test Requirements**:
+  - `programmatic` TR-7.1: widget 测试：按钮/滑杆绑定 CastService；点播放→play()、拖动→seek(秒)、下一集→next()、音量→setVolume()
+  - `programmatic` TR-7.2: 位置/时长/音量随轮询刷新；下一集禁用态正确
+  - `human-judgment` TR-7.3: 面板信息层级清晰、单手可控、与播放页风格统一
+- **Notes**: 时间换算与节流（seek 拖动不连发）在 CastService/客户端统一处理。
+
+---
+
+## [ ] Task 8: 设置→诊断 调试入口 + 虚拟电视内嵌页 + 开关持久化
+- **Priority**: medium
+- **Depends On**: Task 4
+- **Description**:
+  - [local_store.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/local_store.dart#L389-L391) 增加 `castVirtualReceiver` bool（get/set，默认 false）。
+  - 新建 `lib/ui/cast/virtual_tv_debug_page.dart`：顶部 `SwitchTile` 启停接收器，下方用 `UiKitView(viewType: 'duanju/cast-virtual-tv')` 内嵌电视画面与叠加层；页面 `dispose` 按开关状态决定是否保活（调试页关闭时默认 stop，避免后台残留——具体以后台保活开关为后续可选项）。
+  - [settings_sections.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/ui/settings/settings_sections.dart#L438-L449) `_diagnostics()` 增加 `SettingsTile`「投屏虚拟电视（调试）」进入该页（沿用 `open(...)`）。
+- **Acceptance Criteria Addressed**: AC-8、AC-13
+- **Test Requirements**:
+  - `programmatic` TR-8.1: 设置项默认关闭；开关写入 LocalStore 并调用 channel start/stop
+  - `programmatic` TR-8.2: 进入页面创建 UiKitView、离开页面释放；关闭态下发送端扫描不到该设备
+  - `human-judgment` TR-8.3: 调试页信息（端口、运行态、画面、状态叠加）便于排障
+- **Notes**: 接收器仅在调试入口可见，不进入常规用户路径。
+
+---
+
+## [ ] Task 9: iPhone 真机端到端联调与验收取证
+- **Priority**: high
+- **Depends On**: Task 6, Task 7, Task 8
+- **Description**:
+  - `python3 scripts/build_ios.py --core-only` 再 `python3 scripts/build_ios.py`，按 AGENTS.md 用 Team `3MF33VYS33` `flutter run --profile -d 00008110-001A40DA01D9401E --dart-define=ALL_SOURCES=false` 装机。
+  - 执行 AC-1～AC-8、AC-10 全链路：诊断页开虚拟电视 → 播放当前集 → TV 按钮 → 发现并连接 → 清晰出画有声 → 播放/暂停、前拖+回拖 seek、下一集、音量、断开。
+  - 取证（gitignored 的 `build/verify/cast-ios/`）：接收器/代理日志（含 200/206、GetPositionInfo 推进）、WDA 截图（内嵌电视画面与控制面板）、会话 release 记录。
+  - 跑 AC-9 质量门：`flutter analyze`、`flutter test`、`cd native && go test -race ./...`，并做一次未投屏本地播放冒烟。
+  - 收尾：`git restore` pbxproj 签名/工作区改动，`ios/Podfile.lock` 保持 untracked；仅提交投屏源码与文档。
+- **Acceptance Criteria Addressed**: AC-1～AC-10
+- **Test Requirements**:
+  - `programmatic` TR-9.1: 发现/连接/状态回读/seek±2s/音量±3/release 等程序化指标全部满足对应 AC
+  - `programmatic` TR-9.2: 三条质量门全绿；无新增 go/dart 分析告警
+  - `human-judgment` TR-9.3: 虚拟电视画面清晰、音画同步、控制响应跟手（逐项人眼复核并截图）
+  - `human-judgment` TR-9.4: 未投屏本地播放冒烟正常
+- **Notes**: 若多播被系统拒绝属预期（loopback 单播应成功）；如遇签名/模块问题按 AGENTS.md「清理 DerivedData 后 pod install」处理。
+
+---
+
+## [ ] Task 10: （后续，非本轮验收）真实局域网与多协议硬化
+- **Priority**: low
+- **Depends On**: Task 9
+- **Description**:
+  - Go 新增绑 `0.0.0.0`、随机 token 的投屏媒体出口（反代/复用现有会话），与 loopback 隔离；申请/配置 Multicast Networking entitlement；真机 DLNA 电视联调；评估 BDLE（乐播）/AirPlay 以覆盖智能电视；Android 发送端入口。
+- **Acceptance Criteria Addressed**: 无（对应 Open Questions，不在 AC-1～AC-10）
+- **Test Requirements**:
+  - `programmatic` TR-10.1: 局域网出口仅在投屏会话有效期内可经 token 访问，无 token/越权返回 403
+  - `human-judgment` TR-10.2: 真实电视可发现、播放与受控（在具备硬件的后续会话评估）
+- **Notes**: 明确为后续工作，本轮不得提前开放局域网明文出口。

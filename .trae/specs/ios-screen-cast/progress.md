@@ -1,0 +1,38 @@
+
+## Round 1
+
+- Planning artifacts generated and ready for review (spec.md, tasks.md).
+- Goal: iPhone 真机「红果鉴」投屏闭环——播放页 TV 按钮 → DLNA 发现设备 → 本机虚拟电视播放 → Seek/播放暂停/下一集/音量面板；接收器以 Swift 重写并以内嵌 PlatformView + 调试入口交付。
+- 核心架构决策（含权衡）:
+  - 协议选 DLNA/UPnP MediaRenderer：虚拟接收器参考实现即 DLNA，真实电视也广泛兼容；BDLE/AirPlay/DIAL 列后续。
+  - 控制面放 Dart（dart:io SSDP+SOAP），不放 Go：现有 FFI 是一次性 JSON 请求/响应、无事件回调通道，设备发现/状态轮询是流式的，Dart 更顺且零新 Go 接口。
+  - 数据面本轮零 Go 改动：nativeStreamServer 已在 127.0.0.1 提供 CENC 解密后明文 MP4 且每会话随机 token；接收器与发送端同机同进程，AVPlayer 可直接拉 PlaybackPlan.url。既不动冻结的 CENC 代码，也不把明文暴露到局域网。真实局域网 0.0.0.0+token 出口列 Task 10 后续。
+  - 接收器用 Swift 重写（SSDP 19001 + DLNA HTTP 18080 + AVPlayer），不引入 KMP/Kotlin 工具链；经 UiKitView/PlatformView 内嵌进我们的 Flutter 诊断页。
+  - loopback 单播 M-SEARCH 自验，避免依赖 iOS Multicast entitlement；多播仅尽力而为并静默降级。
+- 关键代码现状（已核实）:
+  - PlaybackPlan.url 为 http://127.0.0.1:<port>/<token>/... 明文 MP4（models.dart L277；app_stream.go nativeOpen 生成 24 字节 token，server 仅绑 loopback L89-99）。
+  - PlaybackSession 控制 API 完备（play/next/togglePlayback/seekTo/setVolume），但当前 _plan 私有，需暴露只读 getter。
+  - TV 按钮挂点：竖屏 portrait_player_page._header() L569-617（FollowIcon 后），横屏 landscape_player_page._fullControls L642-700。
+  - 调试入口：settings_sections._diagnostics() L438-449；SwitchTile + LocalStore.getBool/setBool 范式现成。
+  - 原生注册：AppDelegate.didInitializeImplicitEngine 已用 registrar 建 duanju/device channel，可照样注册接收器 PlatformView/channel。
+  - Info.plist 已有 NSAllowsLocalNetworking，缺 NSLocalNetworkUsageDescription/NSBonjourServices；库内无任何既有 DLNA/投屏代码（core_bridge 里 action=="lan" 为无关历史残留，Go 侧无对应 DLNA 实现）。
+- Critical files: lib/cast/cast_service.dart、cast_discovery.dart、cast_dlna_client.dart；lib/ui/cast/cast_sheets.dart；lib/ui/player/portrait_player_page.dart、landscape_player_page.dart；lib/playback_session.dart；ios/Runner/CastReceiver/*.swift + AppDelegate.swift；ios/Runner/Info.plist。
+- 开放问题/风险:
+  - loopback 自验即本轮验收，真实局域网电视/多协议为后续（见 spec Open Questions / Task 10）。
+  - 投屏后本机播放暂停与断开后续播策略、下一集媒体来源（投屏专用 resolve vs 镜像本机）待实施期拍板（spec 默认：暂停不自动续播；next 用独立 resolve）。
+  - 同进程 Swift 接收器经 loopback 拉 Go 代理的 Range/206 兼容性需在 Task 3/9 实测确认。
+- Files created: .trae/specs/ios-screen-cast/{spec.md,tasks.md,progress.md}（只读规划，无源码改动）。
+- Next steps: 待评审通过进入实施阶段；建议用 subagent 三线并行——① Dart DLNA 发送端(Task2/5) ② iOS Swift 接收器(Task3/4) ③ Flutter 入口与面板(Task6/7/8)，Task9 真机统一联调取证。
+
+## Round 2
+
+- 完成 Task 1（环境核验 + 投屏基线配置），进入实施阶段；本轮只做 setup/配置，未写投屏业务代码。
+- 工具链核验（TR-1.1 环境部分）：Flutter 3.47.9 / Dart 3.13.7、Go 1.27.0 darwin/arm64、Xcode 27.2 (27B52)；真机 iPhone 14 (iPhone14,7) iOS 27.0.1 UDID 00008110-001A40DA01D9401E connected。
+- 基线质量门（TR-1.1）全绿：`flutter analyze` = No issues found (3.6s)；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` = 137/137 通过；`cd native && go test -race ./...` = ok duanjuapp/native/core 40.859s。
+- iOS 构建链（TR-1.2）：`build_ios.py --core-only` 产出 ios-arm64/libDuanjuCore.a（18,784,912B，仅 arm64，导出 _DuanjuRequest/_DuanjuFree）；`build_ios.py` Xcode build 25.1s 成功，Runner.app 77.1MB，unsigned IPA dist/ios/hongguojian-1.0.2+102-ios-unsigned.ipa（30,865,911B）。
+- Info.plist（TR-1.3）：在 NSAppTransportSecurity 后新增 NSLocalNetworkUsageDescription（中文投屏用途文案）与 NSBonjourServices=[_ssdp._udp]（真实局域网占位）；保留 NSAllowsLocalNetworking=true 与 NSAllowsArbitraryLoads；plutil -lint OK；未加 Multicast entitlement。
+- AGENTS.md（TR-1.3）：新增「投屏（DLNA）与本机虚拟电视（spec: ios-screen-cast）」章节，写明 loopback 端口（UDP 19001 / HTTP 18080）、数据面复用 PlaybackPlan.url 且零 Go 改动、隔离重写（禁 vendor BDByteCast / screen_cast_virtual_receiver）、新增目录、接收器生命周期、质量门、iOS 权限与 pbxproj/Podfile.lock 提交约束。
+- 目录规划（TR-1.4）：确认现有约定 lib/ui/<feature>/ 与 ios/Runner/*.swift；新增布局 lib/cast（发送端内核）、lib/ui/cast（弹窗/面板/调试页）、ios/Runner/CastReceiver（Swift 接收器+PlatformView），已记入 AGENTS.md；未建空目录（后续任务随文件落地）。
+- Files changed: ios/Runner/Info.plist、AGENTS.md（提交）；.trae/specs/ios-screen-cast/{spec,tasks,progress}.md。
+- 收尾：`git restore` pod install 产生的 project.pbxproj（+113 行 Pods 集成）与 contents.xcworkspacedata；ios/Podfile.lock 保持 untracked；无 CENC/播放链路改动。
+- Next steps: Task 2（Dart DLNA 发送端内核 SSDP+SOAP，纯 dart:io + 可注入假端点单测）与 Task 3（iOS Swift 虚拟接收器，无 UI）可并行起步，二者均仅依赖已完成的 Task 1。

@@ -178,3 +178,17 @@ xcrun devicectl device copy from --device 00008110-001A40DA01D9401E \
 - **晚高峰 head_read 环境窗口（Round 8 发现 / Round 9 收口）**：若多个全新会话在 prepare 阶段连续 `fallback reason=head_read:deadline`（跨多个 `*-reading-video.qznovelvod.com` edge、跨冷启动，回退耗时约 27–31s），但同一签名 URL 经 libmpv 回退路径在设备上播放清晰、宿主 `curl https://<edge>/` 的 TTFB 仅几十毫秒（403 快速返回），判为设备侧到大范围 body 投递降级的**环境网络**，非代码缺陷（`head_read` 而非 `upstream_` 表示响应头很快、仅 body 读超 10s；Go 代理 HTTP/2 + `Range: bytes=0-32MB` 整段头读受硬期限约束，ffmpeg HTTP/1.1 渐进+预缓冲可容忍）。不要改冻结的解密逻辑，原地隔几分钟重试即可：Round 9 实测窗口约 25 分钟自愈（20:57 最后一笔回退 → 21:18 首个 ready → 21:22 正式播放会话 ready），且成功会话命中的 v95-aw edge 正是 34 分钟前失败的同一集群——**时间性、非 edge 绑定**。重试技巧：退出播放器重进会生成新签名 URL（可能换 edge）；换集播放也会触发下一集的后台预取。取证审计时若 frun.log 混有窗口抖动期的 fallback-only 会话（audit 判 OPEN/PROBLEM），用 `tail -n +<clean-ready 行号> frun.log > frun_proxied.log` 切出干净窗口再跑 audit.py，应得 `RESULT: ALL OK`；全日志结果作为窗口证据一并保留。
 - **PlaybackPreloader 行为**：播放当前集时 App 会在后台 prepare 下一集（经 CENC 代理），日志中表现为「ready 但无 decrypt、最终 `session_end requests=0 samples=0 bytes=0`」的会话，属正常（预取未被取用/被新 prepare 取代），审计判 OK，不要误报为泄漏。连播接管时也可能不取预取而新建会话。
 - **看门狗换路与 `mdat_read:canceled`（Round 10，见 spec Issue 2）**：播放位置约 20s 不推进时 App 打印 `[Diary] [Play] 自动恢复 原因=position_stalled_20s 处理=alternative 线路=1/10` 并销毁播放器换备用线路；被销毁播放器在途的 mdat Range GET 因 ctx 取消产生 `CENCDecrypt: failed ... error=mdat_read:canceled` 并落 `stream.cenc_decrypt_failed`。这是**客户端主动取消、非解密失败**（通用 helper nativeLogError 本就吞 Canceled，仅 CENC failCENC 漏判，Issue 2 跟踪修复），用户侧无异常（换路后清晰播放）。降级窗口里全量审计因此可能 failed>0/多个 OPEN 会话，仍以干净窗口切片 `RESULT: ALL OK` 为准；窗口持续时间可超 40 分钟，除退出重进外，切到 ep99 播放并等其自动连播 ep100，是命中间歇性 ready（预取/连播新会话）的有效手段。
+
+## 投屏（DLNA）与本机虚拟电视（spec: ios-screen-cast）
+
+播放页 TV 入口 → Dart DLNA 发送端发现/控制 → iPhone 本机 Swift「虚拟电视」接收器（loopback 自测）。规划与任务见 `.trae/specs/ios-screen-cast/`。
+
+- **协议**：仅 DLNA/UPnP MediaRenderer（SSDP 发现 + AVTransport/RenderingControl SOAP）。BDLE/AirPlay/DIAL 与真实局域网电视为后续（Task 10），本轮不做。
+- **端口约定（仅 loopback）**：接收器 SSDP 应答 UDP `127.0.0.1:19001`；设备描述 + SOAP HTTP `127.0.0.1:18080`（`/description.xml`、`/control/avtransport`、`/control/rendering`）。发送端 M-SEARCH 必做 loopback 单播，多播 `239.255.255.250:1900` 仅尽力而为、无 entitlement 失败必须静默降级，不阻断发现。
+- **数据面零 Go 改动**：投屏 URL 直接复用当前会话 `PlaybackPlan.url`（`http://127.0.0.1:<port>/<token>/…` 的 CENC 解密后明文 MP4）。接收器与发送端同机同进程，AVPlayer 经 loopback 拉流（含 Range/206）。**禁止**改 `mp4_cenc.go`/`app_stream.go` 的会话/解密逻辑，**禁止**本轮新增 `0.0.0.0` 局域网监听器或打开 Multicast entitlement。
+- **隔离重写**：发送端（纯 `dart:io`）与接收器（Swift + AVFoundation/Network）均按 UPnP 契约独立实现，**不得 vendor/拷贝** `BDByteCast` 或 `screen_cast_virtual_receiver` 源码，不引第三方 Flutter 依赖、不引 KMP/Gradle。
+- **新增目录**：`lib/cast/`（发送端内核：device/discovery/dlna_client/service）、`lib/ui/cast/`（设备列表弹窗、控制面板、虚拟电视调试页）、`ios/Runner/CastReceiver/`（Swift 接收器 + PlatformView，加入 Runner target）。
+- **接收器生命周期**：默认关闭，仅 设置→诊断「投屏虚拟电视（调试）」可开；全局至多一个实例，随开关/页面销毁可靠 stop（关 SSDP/HTTP、释放 AVPlayer 与端口），回到前台不残留重复监听。
+- **质量门（与全局一致）**：`flutter analyze`（0 issue）、`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true`、`cd native && go test -race ./...`。新增 Dart 的 SSDP/XML/SOAP/时间换算必须用可注入假端点单测，目标新代码 100% 覆盖。
+- **iOS 权限**：`Info.plist` 已含 `NSAllowsLocalNetworking=true`，新增 `NSLocalNetworkUsageDescription` 与 `NSBonjourServices=(_ssdp._udp)`（后者供后续真实局域网，占位）。loopback 自验不依赖本地网络弹窗/Multicast entitlement。
+- **提交约束**：沿用 iOS 章节——`project.pbxproj`、`Runner.xcworkspace/contents.xcworkspacedata` 的签名/工作区改动提交前 `git restore`，`ios/Podfile.lock` 保持 untracked；仅提交投屏 Dart/Swift 源码、Info.plist（业务键）、文档。
