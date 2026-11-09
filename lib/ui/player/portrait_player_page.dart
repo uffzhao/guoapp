@@ -246,7 +246,18 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     final cast = widget.cast;
     // 已投屏时 TV 按钮是遥控器入口：打开控制面板（投屏继续，本机保持暂停）。
     if (cast.isConnected || cast.status == CastStatus.connecting) {
-      await showCastControlSheet(context, cast: cast);
+      await showCastControlSheet(
+        context,
+        cast: cast,
+        store: widget.store,
+        onDisconnected: (outcome) => unawaited(
+          resumeLocalPlaybackAfterCast(
+            store: widget.store,
+            session: session,
+            outcome: outcome,
+          ),
+        ),
+      );
       return;
     }
     final connected = await showCastDeviceSheet(

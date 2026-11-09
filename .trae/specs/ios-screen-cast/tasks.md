@@ -251,6 +251,26 @@
 
 ---
 
+## [x] Task 11: 断开投屏后从电视进度续播本机（Open Question 3 落地，Round 18）
+- **Priority**: medium
+- **Depends On**: Task 9（投屏闭环已验收）
+- **Completed In**: Round 18（纯 Dart TDD，零 Go/Swift 改动）。TR-11.1~11.4 全部落地：偏好默认关 + SharedPreferences 持久化；`disconnect()` 返回 `CastDisconnectOutcome?` 快照（空闲/连接中返回 null）；同集 seek+play 不重建 Go 会话、跨集走 `play(index,position:)`、关闭/非法 index no-op；面板 `SwitchListTile` 开关 + `onDisconnected` 回调，偏好关闭不续播。新增 14 例测试（local_store 2、cast_service 4、playback_session 4、cast_control_sheet 4），全量 350 例全绿，新代码 100% 覆盖，`flutter analyze` 0 issue，`go test -race` 通过。
+- **动机**: spec Open Question 3「断开后保持暂停（当前默认）还是自动从电视当前位置续播本机」长期悬置；10b/10d/10g 均外部阻塞，本项为可自主交付的体验闭环。
+- **Description**:
+  - `LocalStore` 新增 `castResumeOnDisconnect` 布尔偏好（默认 false，保持现行为默认）。
+  - `CastService.disconnect()` 返回断开快照 `CastDisconnectOutcome?`（集 index、电视最后回读位置/时长）；空闲断开/连接中断开返回 null。
+  - `PlaybackSession.resumeAfterCasting(...)`：同集 seek 到电视位置并恢复 `_playIntent`+play（不重建 Go 会话）；跨集（投屏期间用过「下一集」）走 `play(index, position:)` 换集链路；关闭/非法 index 静默 no-op。
+  - 投屏控制面板新增「断开后本机续播」开关（持久化）；断开时经回调把快照交给播放页，偏好开启才续播；竖/横屏两个播放页接线。
+- **Acceptance Criteria Addressed**: FR-12（断开策略确定化）、Open Question 3
+- **Test Requirements**:
+  - `programmatic` TR-11.1: 偏好默认关、可持久化并在重启后保持
+  - `programmatic` TR-11.2: 已连接断开返回正确 index/位置快照；空闲与连接中断开返回 null
+  - `programmatic` TR-11.3: 同集续播 seek+play 且不换会话；跨集续播走 play(index,position)；关闭态/非法 index no-op
+  - `programmatic` TR-11.4: 面板开关写入 LocalStore；断开回调透出快照；偏好关闭时不触发本机续播
+- **Notes**: 默认行为不变（断开保持暂停），续播为显式 opt-in；离开播放页的 CastService.dispose 不触发续播。
+
+---
+
 ## [x] Issue 3: 投屏错误条透出英文原始错误（如 `context canceled`），未做用户态映射
 - **Discovered During**: Task 9（Round 11 真机验证，00:35 截图 r11/25）
 - **Resolved In**: Round 12（纯 Dart TDD，零 Go/CENC/Swift 改动）

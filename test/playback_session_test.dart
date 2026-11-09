@@ -236,6 +236,91 @@ void main() {
       // pauseForCasting returned at its guard instead of pausing the player.
       expect(player.state.playing, isTrue);
     });
+
+    test(
+        'resumeAfterCasting seeks the same episode to the TV position and '
+        'resumes without rebuilding the session', () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+      session.pauseForCasting();
+      await pumpEventQueue();
+      expect(session.paused, isTrue);
+      final openedBefore = player.opened.length;
+
+      await session.resumeAfterCasting(
+        episodeIndex: 0,
+        position: const Duration(seconds: 42),
+      );
+      await pumpEventQueue();
+
+      expect(session.paused, isFalse);
+      expect(player.state.playing, isTrue);
+      expect(player.seeks, contains(const Duration(seconds: 42)));
+      // Same episode: no new media open and the borrowed session stays alive.
+      expect(player.opened, hasLength(openedBefore));
+      expect(repository.released, isNot(contains('session-1')));
+    });
+
+    test(
+        'resumeAfterCasting switches episodes through play() at the TV '
+        'position when casting advanced to a later episode', () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+      session.pauseForCasting();
+      await pumpEventQueue();
+
+      await session.resumeAfterCasting(
+        episodeIndex: 1,
+        position: const Duration(seconds: 10),
+      );
+      await pumpEventQueue();
+
+      expect(session.index, 1);
+      expect(player.state.playing, isTrue);
+      expect(player.opened.last.start, _seconds(10));
+      expect(repository.resolved.last, (episode: 2, quality: 0));
+    });
+
+    test('resumeAfterCasting is a no-op after the session is closed',
+        () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+
+      _close(session);
+      await session.resumeAfterCasting(
+        episodeIndex: 0,
+        position: const Duration(seconds: 42),
+      );
+      await pumpEventQueue();
+
+      expect(player.seeks, isEmpty);
+      expect(player.state.playing, isTrue);
+    });
+
+    test('resumeAfterCasting ignores an out-of-range episode index', () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+      session.pauseForCasting();
+      await pumpEventQueue();
+
+      await session.resumeAfterCasting(
+        episodeIndex: 99,
+        position: const Duration(seconds: 42),
+      );
+      await pumpEventQueue();
+
+      expect(session.paused, isTrue);
+      expect(player.seeks, isEmpty);
+      expect(player.state.playing, isFalse);
+    });
   });
 
   test('a quality change is saved and reloads where it was', () async {

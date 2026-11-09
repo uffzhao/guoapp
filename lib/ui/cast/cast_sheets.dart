@@ -6,8 +6,25 @@ import 'package:flutter/material.dart';
 import '../../cast/cast_device.dart';
 import '../../cast/cast_protocol.dart';
 import '../../cast/cast_service.dart';
+import '../../local_store.dart';
 import '../../models.dart';
+import '../../playback_session.dart';
 import '../player/playback_sheets.dart';
+
+/// 播放页断开投屏后的本机续播入口：仅当用户在面板开启「断开后本机续播」且
+/// 断开快照有效时，把本机播放恢复到电视端最后播放的集与位置。偏好关闭时
+/// 保持既有行为（本机停在暂停态）。
+Future<void> resumeLocalPlaybackAfterCast({
+  required LocalStore store,
+  required PlaybackSession session,
+  required CastDisconnectOutcome outcome,
+}) async {
+  if (!store.castResumeOnDisconnect) return;
+  await session.resumeAfterCasting(
+    episodeIndex: outcome.episodeIndex,
+    position: outcome.position,
+  );
+}
 
 /// 投屏发送端入口在 iOS/Android 移动端展示：Dart DLNA 内核与 Go 局域网媒体
 /// 出口均平台中立。iOS 可连本机虚拟电视（loopback 自测），Android 连同一
@@ -333,9 +350,11 @@ class _CastErrorStrip extends StatelessWidget {
 Future<void> showCastControlSheet(
   BuildContext context, {
   required CastService cast,
+  required LocalStore store,
+  void Function(CastDisconnectOutcome outcome)? onDisconnected,
 }) {
   final theme = playerTheme(context);
-  final height = MediaQuery.sizeOf(context).height * .48;
+  final height = MediaQuery.sizeOf(context).height * .52;
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -346,16 +365,26 @@ Future<void> showCastControlSheet(
       data: theme,
       child: DefaultTextStyle.merge(
         style: TextStyle(color: theme.colorScheme.onSurface),
-        child: _CastControlSheet(cast: cast),
+        child: _CastControlSheet(
+          cast: cast,
+          store: store,
+          onDisconnected: onDisconnected,
+        ),
       ),
     ),
   );
 }
 
 class _CastControlSheet extends StatefulWidget {
-  const _CastControlSheet({required this.cast});
+  const _CastControlSheet({
+    required this.cast,
+    required this.store,
+    this.onDisconnected,
+  });
 
   final CastService cast;
+  final LocalStore store;
+  final void Function(CastDisconnectOutcome outcome)? onDisconnected;
 
   @override
   State<_CastControlSheet> createState() => _CastControlSheetState();
@@ -380,7 +409,10 @@ class _CastControlSheetState extends State<_CastControlSheet> {
   Future<void> _disconnect() async {
     if (_disconnecting) return;
     setState(() => _disconnecting = true);
-    await widget.cast.disconnect();
+    final outcome = await widget.cast.disconnect();
+    // The resume callback belongs to the player page below the sheet, so it
+    // must fire even if the sheet was dismissed while Stop was in flight.
+    if (outcome != null) widget.onDisconnected?.call(outcome);
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -519,6 +551,8 @@ class _CastControlSheetState extends State<_CastControlSheet> {
                 _transportRow(colors, connected),
                 const SizedBox(height: 4),
                 _volumeRow(colors, connected),
+                const SizedBox(height: 4),
+                _resumeTile(colors),
               ],
             ),
           ),
@@ -674,6 +708,25 @@ class _CastControlSheetState extends State<_CastControlSheet> {
           ),
         ),
       ],
+    );
+  }
+
+  /// Opt-in 开关：断开投屏时从电视当前进度在本机继续播放（默认关闭）。
+  Widget _resumeTile(ColorScheme colors) {
+    return ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) => SwitchListTile.adaptive(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+        dense: true,
+        value: widget.store.castResumeOnDisconnect,
+        onChanged: (value) =>
+            unawaited(widget.store.setCastResumeOnDisconnect(value)),
+        title: const Text('断开后本机续播', style: TextStyle(fontSize: 14)),
+        subtitle: Text(
+          '断开投屏时从电视当前进度在本机继续播放',
+          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+        ),
+      ),
     );
   }
 }

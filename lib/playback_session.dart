@@ -810,6 +810,30 @@ class PlaybackSession extends ChangeNotifier {
     _syncDanmaku();
   }
 
+  /// 断开投屏后把本机播放恢复到电视端的最后进度（仅在用户开启续播偏好时由
+  /// 播放页调用）。[episodeIndex] 为电视端最后播放的集（投屏期间可能切过集），
+  /// [position] 为最后回读位置。
+  ///
+  /// 同集只 seek 并恢复播放意图，不重建 Go 会话；跨集复用 [play] 的换集链路
+  /// 重新 resolve。关闭态或非法集序号静默忽略。
+  Future<void> resumeAfterCasting({
+    required int episodeIndex,
+    required Duration position,
+  }) async {
+    if (_closed || !ready) return;
+    if (episodeIndex < 0 || episodeIndex >= detail.episodes.length) return;
+    endBoost();
+    _health.reset();
+    if (episodeIndex != _index) {
+      await play(episodeIndex, position: position.inMilliseconds / 1000.0);
+      return;
+    }
+    _playIntent = true;
+    await seekTo(position);
+    await player.play();
+    _syncDanmaku();
+  }
+
   Future<bool> seekTo(Duration target) async {
     if (!_usable || !ready) return false;
     final ticket = ++_seekSequence;

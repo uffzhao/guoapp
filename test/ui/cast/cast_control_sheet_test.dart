@@ -4,11 +4,14 @@ import 'package:duanju_app/cast/cast_device.dart';
 import 'package:duanju_app/cast/cast_discovery.dart';
 import 'package:duanju_app/cast/cast_dlna_client.dart';
 import 'package:duanju_app/cast/cast_service.dart';
+import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/models.dart';
+import 'package:duanju_app/playback_session.dart';
 import 'package:duanju_app/ui/cast/cast_sheets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../support/fake_player.dart';
 import '../../support/fakes.dart';
 
 class _IdleSsdp implements CastSsdpTransport {
@@ -147,6 +150,8 @@ void main() {
   late _PanelRepository repository;
   late DramaDetail detail;
   late _PanelClient client;
+  late LocalStore store;
+  final outcomes = <CastDisconnectOutcome>[];
 
   CastService buildService({
     Duration pollInterval = const Duration(milliseconds: 100),
@@ -193,7 +198,12 @@ void main() {
         home: Scaffold(
           body: Builder(
             builder: (context) => TextButton(
-              onPressed: () => showCastControlSheet(context, cast: cast),
+              onPressed: () => showCastControlSheet(
+                context,
+                cast: cast,
+                store: store,
+                onDisconnected: outcomes.add,
+              ),
               child: const Text('panel'),
             ),
           ),
@@ -206,10 +216,29 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
+  Future<(PlaybackSession, FakePlayer)> openLocalSession() async {
+    final player = FakePlayer();
+    final session = PlaybackSession(
+      repository: repository,
+      store: store,
+      detail: detail,
+      player: player,
+      index: 0,
+    );
+    addTearDown(session.dispose);
+    await pumpEventQueue();
+    player.progress(
+      const Duration(seconds: 5),
+      duration: const Duration(seconds: 100),
+    );
+    await pumpEventQueue();
+    return (session, player);
+  }
+
   Finder sliderWith(double max) =>
       find.byWidgetPredicate((w) => w is Slider && w.max == max);
 
-  setUp(() {
+  setUp(() async {
     ssdp = _IdleSsdp();
     discovery = CastDiscovery(
       ssdp: ssdp,
@@ -219,6 +248,8 @@ void main() {
     repository = _PanelRepository();
     client = _PanelClient(_tvDevice);
     detail = dramaDetail(drama('d1', title: '测试短剧'), count: 3);
+    store = await openStore();
+    outcomes.clear();
   });
 
   testWidgets('header, episode, seek labels and volume reflect the session',
@@ -418,5 +449,102 @@ void main() {
     await tester.tap(find.text('断开投屏'));
     await tester.pump();
     expect(cast.status, CastStatus.idle);
+  });
+
+  testWidgets('resume switch is off by default and persists the toggle',
+      (tester) async {
+    final cast = await connectService();
+    await openPanel(tester, cast);
+
+    final tileFinder = find.widgetWithText(SwitchListTile, '断开后本机续播');
+    expect(tester.widget<SwitchListTile>(tileFinder).value, isFalse);
+    expect(store.castResumeOnDisconnect, isFalse);
+
+    // The sheet scrolls on the default test surface; bring the tile into the
+    // viewport before reading it. Use explicit pumps: the connected
+    // CastService runs a periodic poll timer that never settles.
+    await tester.ensureVisible(find.text('断开后本机续播'));
+    await tester.pump();
+
+    // The toggle writes through the store's real-async write queue; the
+    // store was created outside the widget tester's fake-async zone, so drive
+    // the callback from a real event loop, then pump to rebuild the
+    // ListenableBuilder-backed tile.
+    final onChanged = tester.widget<SwitchListTile>(tileFinder).onChanged!;
+    await tester.runAsync(() async {
+      onChanged(true);
+      await Future<void>.delayed(Duration.zero);
+    });
+    await tester.pump();
+
+    expect(store.castResumeOnDisconnect, isTrue);
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            find.widgetWithText(SwitchListTile, '断开后本机续播'),
+          )
+          .value,
+      isTrue,
+    );
+
+    await cast.disconnect();
+  });
+
+  testWidgets('disconnect forwards the renderer outcome to the player page',
+      (tester) async {
+    final cast = await connectService();
+    await openPanel(tester, cast);
+
+    await tester.tap(find.byTooltip('断开投屏'));
+    await tester.pumpAndSettle();
+
+    expect(cast.status, CastStatus.idle);
+    expect(outcomes, hasLength(1));
+    expect(outcomes.single.episodeIndex, 0);
+    expect(outcomes.single.position, const Duration(seconds: 12));
+    expect(outcomes.single.duration, const Duration(minutes: 3));
+  });
+
+  group('resumeLocalPlaybackAfterCast preference gate', () {
+    test('does not touch the local player while the preference is off',
+        () async {
+      final (session, player) = await openLocalSession();
+      session.pauseForCasting();
+      await pumpEventQueue();
+      expect(player.state.playing, isFalse);
+
+      await resumeLocalPlaybackAfterCast(
+        store: store,
+        session: session,
+        outcome: const CastDisconnectOutcome(
+          episodeIndex: 0,
+          position: Duration(seconds: 42),
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(player.seeks, isEmpty);
+      expect(player.state.playing, isFalse);
+    });
+
+    test('seeks to the TV position and resumes when enabled', () async {
+      final (session, player) = await openLocalSession();
+      session.pauseForCasting();
+      await pumpEventQueue();
+      await store.setCastResumeOnDisconnect(true);
+
+      await resumeLocalPlaybackAfterCast(
+        store: store,
+        session: session,
+        outcome: const CastDisconnectOutcome(
+          episodeIndex: 0,
+          position: Duration(seconds: 42),
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(player.seeks, contains(const Duration(seconds: 42)));
+      expect(player.state.playing, isTrue);
+    });
   });
 }

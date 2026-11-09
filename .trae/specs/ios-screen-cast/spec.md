@@ -47,7 +47,7 @@
 - **FR-9（下一集）**：面板「下一集」解析下一集可播放 URL（投屏专用会话，不占用本机播放器打开），向电视发新的 `SetAVTransportURI` 后 `Play`；释放上一集投屏会话；无下一集时按钮禁用。
 - **FR-10（音量）**：音量滑杆发 `SetVolume`(0–100)，`GetVolume` 回读与设定值误差 ±3；电视端实际响度变化（人耳复核）。
 - **FR-11（状态回显）**：投屏连接后按约 1s 周期轮询电视位置/时长/传输态/音量，驱动控制面板 UI（位置、时长、播放态、音量）。
-- **FR-12（断开投屏）**：断开时向电视发 `Stop`，释放投屏期间创建的播放会话，停止轮询；本机播放恢复策略至少不崩溃、不误放（默认停在暂停态，是否自动续播见开放问题）。
+- **FR-12（断开投屏）**：断开时向电视发 `Stop`，释放投屏期间创建的播放会话，停止轮询；本机播放恢复策略至少不崩溃、不误放（默认停在暂停态；Task 11 起可在面板 opt-in「断开后本机续播」，见开放问题）。
 - **FR-13（权限与生命周期）**：Info.plist 声明本地网络用途与 Bonjour 服务；loopback 自验路径不得强依赖 Multicast  entitlement；接收器随开关/页面销毁可靠启停，App 退到后台后再回前台不残留重复监听。
 
 ## Non-Functional Requirements
@@ -145,7 +145,7 @@
 ## Open Questions
 - [ ] 真实局域网电视的交付时点：是否在本轮之后追加「Go 新增 `0.0.0.0` + token 媒体出口 + Multicast entitlement + 真机电视联调」任务（当前列为 Non-Goal/低优先后续）。
 - [x] DLNA 之外是否需要 BDLE（乐播）/AirPlay 以覆盖真实智能电视：**Task 10e（Round 15）已决策**——保留自研 DLNA 为零授权费基线；大陆真机以乐播 LBLelinkKit 发送端-推送为主、DLNA 兜底（有条件 GO，前置商务报价 + Multicast entitlement + 真机 POC，落地 Task 10g）；否决自研 AirPlay 接收端 / Google Cast / Miracast / DIAL；AirPlay 发送端（AVRoutePickerView）因 libmpv 不接 AirPlay 路由、音量只能走系统且仅覆盖水货 Apple TV 与索尼/三星/LG，列 P2 延后。
-- [ ] 投屏连接成功后本机播放的最终策略：暂停且断开后保持暂停（当前默认）还是断开后自动从电视当前位置续播本机。
+- [x] 投屏连接成功后本机播放的最终策略：**Task 11（Round 18）已决策并落地**——默认保持暂停（现行为不变），在投屏控制面板提供显式 opt-in 开关「断开后本机续播」（`castResumeOnDisconnect`，默认 false、持久化）。开启后断开时按 `CastService.disconnect()` 回传的电视端集/位置快照续播：同集 seek+play（不重建 Go 会话），跨集走 `play(index,position:)`；`CastService.dispose`（离开页面）不触发续播。
 - [ ] 「下一集」的媒体来源：投屏专用 `repository.resolve`（当前设计，与本机播放器解耦）还是镜像本机 `PlaybackSession`（实现更省但耦合本机播放态）。
 - [x] TV 按钮是否在 Android 同步显示：**Task 10f（Round 16）已决策并落地**——同步显示。发送端入口 iOS+Android（`castEntrySupported`），Dart DLNA 内核与 Go token 局域网出口平台中立；Android 多播发现改为主 socket 绑 `0.0.0.0` 直发 M-SEARCH（旧的 100ms 一次性探针 socket 收不到电视单播应答）。本机虚拟电视接收器 iOS-only（`castVirtualReceiverSupported`），Android 无调试入口；真机端到端留 Task 10d。
 - [ ] 多播发现受限时，是否在调试页提供「手动输入接收器地址 127.0.0.1:19001」作为兜底（loopback 单播已应足够，列为备选）。

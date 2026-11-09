@@ -390,6 +390,10 @@ class LocalStore extends ChangeNotifier {
   bool get playerWide => preferences.getBool('playerWide') ?? false;
   bool get castVirtualReceiver =>
       preferences.getBool('castVirtualReceiver') ?? false;
+
+  /// 断开投屏后是否从电视最后进度自动续播本机；默认关闭（断开保持暂停）。
+  bool get castResumeOnDisconnect =>
+      preferences.getBool('castResumeOnDisconnect') ?? false;
   double get playerVolume => preferences.getDouble('playerVolume') ?? 100;
   ({double left, double top, double extent})? get miniWindow {
     final values = preferences
@@ -525,6 +529,10 @@ class LocalStore extends ChangeNotifier {
   });
   Future<void> setCastVirtualReceiver(bool value) => _queue(() async {
     await preferences.setBool('castVirtualReceiver', value);
+    _notify();
+  });
+  Future<void> setCastResumeOnDisconnect(bool value) => _queue(() async {
+    await preferences.setBool('castResumeOnDisconnect', value);
     _notify();
   });
   Future<void> setPlayerVolume(double value) =>

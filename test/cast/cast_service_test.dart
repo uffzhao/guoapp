@@ -946,6 +946,60 @@ void main() {
       expect(service.status, CastStatus.idle);
       expect(clients, isEmpty);
     });
+
+    test('disconnect returns the last renderer snapshot for local resume',
+        () async {
+      final service = build();
+      await connect(service);
+      // connect() runs an immediate poll, so the fake 12s position is known.
+      expect(service.position, const Duration(seconds: 12));
+
+      final outcome = await service.disconnect();
+
+      expect(outcome, isNotNull);
+      expect(outcome!.episodeIndex, 0);
+      expect(outcome.position, const Duration(seconds: 12));
+      expect(outcome.duration, const Duration(minutes: 3));
+      // The snapshot is captured before teardown clears service state.
+      expect(service.status, CastStatus.idle);
+      expect(service.position, Duration.zero);
+    });
+
+    test('disconnect after an episode switch reports the switched index',
+        () async {
+      final service = build();
+      await connect(service);
+      expect(await service.next(), isTrue);
+      // next() refreshes state through an unawaited poll; let it land.
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      final outcome = await service.disconnect();
+
+      expect(outcome, isNotNull);
+      expect(outcome!.episodeIndex, 1);
+      expect(outcome.position, const Duration(seconds: 12));
+    });
+
+    test('idle disconnect returns no resume outcome', () async {
+      final service = build();
+      expect(await service.disconnect(), isNull);
+    });
+
+    test('disconnect during a pending connect returns no resume outcome',
+        () async {
+      final racing = _FakeClient(_tvDevice());
+      racing.setUriGate = Completer<void>();
+      nextClient = racing;
+      final service = build();
+
+      final pending = connect(service);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.status, CastStatus.connecting);
+
+      expect(await service.disconnect(), isNull);
+      racing.setUriGate!.complete();
+      expect(await pending, isFalse);
+    });
   });
 
   group('lifecycle', () {

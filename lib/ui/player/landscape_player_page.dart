@@ -372,7 +372,18 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     // 已投屏时 TV 按钮是遥控器入口：打开控制面板（投屏继续，本机保持暂停）。
     final Future<void> sheet =
         (cast.isConnected || cast.status == CastStatus.connecting)
-        ? showCastControlSheet(context, cast: cast)
+        ? showCastControlSheet(
+            context,
+            cast: cast,
+            store: widget.store,
+            onDisconnected: (outcome) => unawaited(
+              resumeLocalPlaybackAfterCast(
+                store: widget.store,
+                session: session,
+                outcome: outcome,
+              ),
+            ),
+          )
         : showCastDeviceSheet(
             context,
             cast: cast,

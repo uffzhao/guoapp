@@ -13,6 +13,28 @@ import 'cast_lan_exit.dart';
 /// High-level cast connection state consumed by the player UI.
 enum CastStatus { idle, scanning, connecting, connected, error }
 
+/// Snapshot of the renderer state captured when a cast session ends.
+///
+/// The player page uses it to resume local playback from the TV's last known
+/// episode/position when the user enabled the opt-in resume preference.
+/// Pending-connect and idle teardowns produce no snapshot (null).
+class CastDisconnectOutcome {
+  const CastDisconnectOutcome({
+    required this.episodeIndex,
+    required this.position,
+    this.duration,
+  });
+
+  /// Last episode index playing on the renderer (valid in [detail] order).
+  final int episodeIndex;
+
+  /// Last renderer position reported by GetPositionInfo polling.
+  final Duration position;
+
+  /// Last reported media duration, when known.
+  final Duration? duration;
+}
+
 /// Builds the SOAP control client for a renderer. Overridden in tests.
 typedef CastDlnaClientFactory = DlnaClient Function(CastDevice device);
 
@@ -278,12 +300,27 @@ class CastService extends ChangeNotifier {
     return true;
   }
 
-  Future<void> disconnect() async {
-    if (_status == CastStatus.idle && _client == null) return;
+  /// Stops the renderer and tears down the cast session.
+  ///
+  /// Returns a [CastDisconnectOutcome] holding the last known renderer
+  /// episode/position so the player page can optionally resume locally;
+  /// returns null when there was no established session to resume (idle, or a
+  /// connect that never completed).
+  Future<CastDisconnectOutcome?> disconnect() async {
+    if (_status == CastStatus.idle && _client == null) return null;
+    final resumable = _index >= 0;
+    final outcome = resumable
+        ? CastDisconnectOutcome(
+            episodeIndex: _index,
+            position: _position,
+            duration: _duration,
+          )
+        : null;
     await _shutdownClient(stopRenderer: true);
     _status = CastStatus.idle;
     _errorMessage = null;
     notifyListeners();
+    return outcome;
   }
 
   /// Resolves a fresh cast-owned [PlaybackPlan] and verifies its Go proxy
