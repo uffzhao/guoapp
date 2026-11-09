@@ -52,3 +52,22 @@
 - Files changed: lib/cast/{cast_device,cast_protocol,cast_dlna_client,cast_discovery}.dart；test/cast/{cast_protocol,cast_dlna_client,cast_discovery,cast_io_transport}_test.dart；.trae/specs/ios-screen-cast/{tasks,progress}.md。
 - 收尾：未改 pbxproj/workspace；ios/Podfile.lock 保持 untracked。
 - Next steps: Task 3（iOS Swift 虚拟电视接收器 SSDP 19001 + HTTP 18080 + AVPlayer，无 UI，可独立并行）与 Task 5（CastService 编排：连接态/轮询/媒体解析/release）均可接续；UI（Task 6-8）依赖 Task 5。
+
+## Round 4
+
+- 完成 Task 3（iOS Swift 本机虚拟电视接收器：loopback SSDP + DLNA SOAP + AVPlayer，无 UI）。纯 Foundation/Network/AVFoundation（iOS 分支 UIKit/AVAudioSession），零第三方依赖、未 vendor 参考源码；无 Go/CENC 改动。
+- 交付文件（ios/Runner/CastReceiver/，6 个 Swift 源，均加入 Runner target）：
+  - CastDLNAProtocol.swift：纯 Foundation 协议层。CastURN（设备/服务 URN + 端口 UDP 19001 / HTTP 18080 + location）；CastRelTime 秒↔HH:MM:SS；手写 XML 节点/解析器（local-name、CDATA、实体/数字字符引用）；SOAP parseCall/response/fault（action 取 SOAPACTION# 后段、回退 body 元素）；SSDP M-SEARCH 判定/应答/头解析；设备 description.xml 与 AVTransport/RenderingControl SCPD。
+  - CastMediaEngine.swift：CastMediaEngine 协议（load/play/pause/stop/seek/setVolume/setMute/teardown/snapshot/onStatusChange）+ CastTransportState(PLAYING/PAUSED_PLAYBACK/STOPPED/TRANSITIONING/NO_MEDIA_PRESENT) + CastMediaSnapshot（播放内核接缝，便于宿主假引擎测试）。
+  - CastAVPlayerEngine.swift：AVFoundation 后端；public let player 供 Task 4 AVPlayerLayer；主线程变更、NSLock 快照、KVO(timeControlStatus/rate/item.status/duration)+ 周期时间观察者；iOS 下 AVAudioSession(.playback/moviePlayback)；teardown 移除观察者并释放 item。
+  - CastSsdpResponder.swift：Network.framework UDP 仅绑 127.0.0.1:19001，拒绝非 loopback；应答 MediaRenderer M-SEARCH（含 ssdp:all/rootdevice/uuid 前缀）。
+  - CastDLNAHttpServer.swift：Network.framework TCP 仅绑 127.0.0.1:18080；最小 HTTP/1.1（一请求一连接、Connection: close）；GET description/SCPD、POST /control/avtransport 与 /control/rendering。
+  - CastVirtualReceiver.swift：进程单例；UDN 持久化（UserDefaults duanju.cast.virtualtv.udn，uuid: 前缀）；friendlyName=红果鉴虚拟电视；串行队列 duanju.cast.receiver；start(engine:completion:)（引擎可注入，双 ready 信号 _StartGate）/stop(completion:)，幂等 start、stop 后可重启；SOAP 分发（402 Invalid Args / 401 Invalid Action / 701 无引擎）。
+- 本轮关键缺陷修复（HTTP 500）：真实 Dart 发送端经 dart:io 发送 SOAP 时未设 contentLength，请求体使用 `Transfer-Encoding: chunked`（实测 `3C6 … 0` 分帧，无 Content-Length）；接收器原先只按 Content-Length 取 body，读到空体 → CurrentURI 缺失 → 402 → 500。手工 Python（带 Content-Length）全 200 造成假阴性。修复在接收器侧补齐 HTTP/1.1 chunked 解码（HTTPClient.dechunk：逐块读 16 进制 size、容忍 `;ext` 与 trailer、不完整返回 nil 继续缓冲、校验块尾 CRLF），Content-Length 路径保留。Task 2 发送端（已 100% 覆盖、已冻结）零改动。
+- 验证（gitignored build/verify/cast-receiver-macos/，不提交）：SwiftPM harness（生产 Swift 拷入 Sources/CastReceiverCore + FakeMediaEngine 墙钟推进位置，--duration 600，stdin start/stop/status/quit）+ probe_test.dart 驱动真实生产 Dart 发送端打真实 Swift 协议栈。结果 4/4 通过：TR-3.1/3.2 SSDP 发现+description（唯一 MediaRenderer、controlURL 正确、重复扫描去重）；TR-3.2/3.3 SetAVTransportURI→Play 状态 PLAYING、位置推进、duration≈600、Pause/Play 往返、Seek 120s(±2) 与 30s 回拖、SetVolume42/GetVolume(±3)；TR-3.1 stop 后 18080 拒连且 SSDP 不应答；TR-3.4 重启可绑、运行中重复 start 幂等不重复监听。
+- iOS 编译校验：`swiftc -typecheck -sdk iphonesimulator27.2 -target arm64-apple-ios15.1-simulator` 六文件零错误（覆盖 macOS harness 走不到的 #if os(iOS) UIKit/AVAudioSession 分支）；`xcodebuild -list` 工程正常加载 Runner/RunnerTests。
+- 工程接入：project.pbxproj 以显式 PBXBuildFile/PBXFileReference + 新增 CastReceiver PBXGroup（path=CastReceiver）将 6 文件挂入 Runner group 与 Runner Sources 阶段（objectVersion 54，非同步文件夹），共 +32 行；无新增 pod，AVFoundation/Network 为系统库。
+- 质量门全绿：`flutter analyze` = No issues found；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` = 205/205；`cd native && go test -race ./...` = ok core 41.3s。
+- Files changed: ios/Runner/CastReceiver/{CastDLNAProtocol,CastMediaEngine,CastAVPlayerEngine,CastSsdpResponder,CastDLNAHttpServer,CastVirtualReceiver}.swift；ios/Runner.xcodeproj/project.pbxproj（仅结构性文件引用，无签名/Team 改动）；.trae/specs/ios-screen-cast/{tasks,progress}.md。
+- 收尾：pbxproj 起始即无签名残留，本次 diff 仅 32 行文件引用并保留；ios/Podfile.lock 保持 untracked；验证脚本/产物在 gitignored build/。
+- Next steps: Task 4（PlatformView 内嵌 AVPlayerLayer 电视框 + MethodChannel/EventChannel + AppDelegate 注册，依赖 Task 3）可接续；Task 5（CastService 编排）依赖已完成的 Task 2；UI（Task 6-8）随后。

@@ -43,7 +43,7 @@
 
 ---
 
-## [ ] Task 3: iOS Swift 虚拟电视接收器（SSDP + DLNA SOAP + AVPlayer，无 UI）
+## [x] Task 3: iOS Swift 虚拟电视接收器（SSDP + DLNA SOAP + AVPlayer，无 UI）
 - **Priority**: high
 - **Depends On**: Task 1
 - **Description**:
