@@ -225,8 +225,12 @@
 - **TR-10.2 合并回归矩阵**：海信 / TCL 雷鸟 / 小米 / 创维酷开 / 华为智慧屏 + 一台仅 DLNA 老盒子 +（可选）Apple TV 或索尼；验证 SetURI/Seek/SetVolume/GetPositionInfo 成功率、Range/206、HLS、鉴权 URL，与 Task 10d 同一机房窗口执行。
 - **主要来源（2026-11-10 访问）**：乐播云 cloud.lebo.cn（产品/iOS 集成/端口表/License/隐私规则/更新日志）、CocoaPods trunk LBLelinkKit、github.com/lebosdk/LBLelinkKit、36氪 2025-11-05 收费报道、Apple TN3179 + multicast entitlement 文档、Apple Platform Security（MFi-SAP/认证芯片）、华为消费者支持（不支持 AirPlay/Chromecast）、索尼中国（国行支持 AirPlay 2）、奥维云网/洛图 RUNTO/Omdia、AirPlay `/play` Content-Location 规范与 Apple Developer Forums（cookie/header 不转发、音量无公开 API）、media_kit 文档（libmpv 内核）。
 
-### [ ] Task 10f: Android 发送端入口
-- **内容**: 去掉 `castEntrySupported` 的 iOS 门控或补 Android 等价实现；Android 无本机虚拟接收器，仅在具备真实电视/另一台接收设备时联调。
+### [x] Task 10f: Android 发送端入口（Round 16 完成，真机端到端留 Task 10d）
+- **门控拆分**：`castEntrySupported`（lib/ui/cast/cast_sheets.dart）扩为 iOS+Android（发送端 Dart 内核与 Go `libduanju_core.so` 局域网出口均平台中立，`scripts/build_native.py --platform android` 整包 c-shared 编译，castLan* action 自动随包）；新增 `castVirtualReceiverSupported`（仅 iOS），设置→诊断「投屏虚拟电视（调试）」改用该旗标——Android 无 Swift 接收器/UiKitView，调试入口继续隐藏（settings_diagnostics_cast_test 的 iOS 显示/Android 隐藏断言不变）。
+- **真实局域网发现修复（关键）**：旧实现非 iOS 的多播 M-SEARCH 走「独立一次性 anyIPv4 socket、100ms 后即关」，而 SSDP 应答是电视按 MX（最长约 2s）**单播回发送 socket** 的，100ms 即关的探针 socket 永远收不到应答——Android 真机发现此前事实上不可用。`IoCastSsdpTransport` 改为两种自洽模式：多播开（非 iOS 默认）→ 主 socket 绑 `0.0.0.0` 并从主 socket 直接发多播，应答在整个扫描窗口可达；多播关（iOS 默认）→ 主 socket 绑 loopback，行为与 Round 10 完全一致。`defaultSsdpTargets` 常量替换为 `defaultSsdpTargetsForPlatform()`（iOS 仅 loopback 19001；Android 仅多播组，不做无意义的 loopback 探测）；删除 `_sendMulticastIsolated`；新增 `bindsAnyInterface` 只读属性。
+- **权限**：Android 无需新增——M-SEARCH 应答为单播 UDP，INTERNET 权限已有；DLNA 明文 HTTP 已有 `usesCleartextTraffic=true`。接收多播 NOTIFY（需 MulticastLock + CHANGE_WIFI_MULTICAST_STATE，平台通道）留 Task 10d 按需补。
+- **测试**：cast_io_transport_test.dart +4（多播启用绑 any/禁用绑 loopback、平台默认目标、多播探针走主 socket 的记录型假 socket 断言、loopback 模式零多播探针），cast_sheets_test.dart 门控组改 2 例（入口 iOS+Android 真/macOS 假；接收器旗标仅 iOS 真）；336/336 全绿，改动的 cast_discovery.dart/cast_sheets.dart lcov 零未覆盖行，`flutter analyze` 0 issue，`go test -race` ok 40.8s（本轮无 Go/Swift 改动）。
+- **遗留**：同 WiFi 真实电视发现/出画/Range 206/控制全链路仍属 Task 10d（真机硬件阻塞）；Android 构建链（APK 装机）未在本轮执行，代码路径与 iOS LAN 模式共用，10d 窗口合并验证。
 
 ### [ ] Task 10g: 乐播 LBLelinkKit 发送端（推送）集成 + CastTransport 抽象（Task 10e 决策落地）
 - **Priority**: low（受外部前置约束，不早于 10b/10d）

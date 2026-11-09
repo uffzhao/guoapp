@@ -445,7 +445,7 @@ class SettingsSection extends StatelessWidget {
           subtitle: '查看并复制应用运行与播放器的详细事件日志',
           onTap: () => open('播放调试日记', (_) => const DiaryView()),
         ),
-        if (castEntrySupported)
+        if (castVirtualReceiverSupported)
           SettingsTile(
             title: '投屏虚拟电视（调试）',
             subtitle: '在本机模拟 DLNA 电视，供播放页 TV 入口端到端自测投屏',

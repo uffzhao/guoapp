@@ -141,7 +141,7 @@ void main() {
       addTearDown(sub.cancel);
 
       // The invalid second target must be swallowed by the best-effort send
-      // loop (multicast without entitlement fails the same way on device).
+      // loop (an unreachable multicast route fails the same way on device).
       final transport = await IoCastSsdpTransport.create(
         targets: [
           SsdpTarget('127.0.0.1', receiver.port),
@@ -233,6 +233,77 @@ void main() {
       final transport = await IoCastSsdpTransport.create(targets: const []);
       addTearDown(transport.dispose);
       expect(transport.enableLinkLocalMulticast, !Platform.isIOS);
+      expect(transport.bindsAnyInterface, !Platform.isIOS);
+    });
+
+    test('binds all interfaces for multicast and loopback when disabled',
+        () async {
+      final lan = await IoCastSsdpTransport.create(
+        enableLinkLocalMulticast: true,
+        targets: const [],
+      );
+      addTearDown(lan.dispose);
+      expect(lan.bindsAnyInterface, isTrue);
+
+      final phone = await IoCastSsdpTransport.create(
+        enableLinkLocalMulticast: false,
+        targets: const [],
+      );
+      addTearDown(phone.dispose);
+      expect(phone.bindsAnyInterface, isFalse);
+    });
+
+    test('default probe targets are multicast off iOS and loopback on iOS',
+        () {
+      final hosts =
+          defaultSsdpTargetsForPlatform().map((target) => target.host);
+      expect(
+        hosts,
+        Platform.isIOS ? ['127.0.0.1'] : ['239.255.255.250'],
+      );
+    });
+
+    test('multicast probes are emitted on the live primary socket', () async {
+      final socket = _RecordingSsdpSocket();
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        enableLinkLocalMulticast: true,
+        targets: const [
+          SsdpTarget('127.0.0.1', 19001),
+          SsdpTarget('239.255.255.250', 1900),
+        ],
+      );
+      addTearDown(transport.dispose);
+
+      transport.search();
+
+      // The multicast query must share the primary socket so unicast SSDP
+      // replies can arrive during the whole scan window (no throwaway socket
+      // closed before the TV answers).
+      expect(
+        socket.sends.map((send) => send.address.address),
+        ['127.0.0.1', '239.255.255.250'],
+      );
+    });
+
+    test('loopback-only mode never emits multicast probes', () async {
+      final socket = _RecordingSsdpSocket();
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        enableLinkLocalMulticast: false,
+        targets: const [
+          SsdpTarget('127.0.0.1', 19001),
+          SsdpTarget('239.255.255.250', 1900),
+        ],
+      );
+      addTearDown(transport.dispose);
+
+      transport.search();
+
+      expect(socket.sends, hasLength(1));
+      expect(socket.sends.single.address.address, '127.0.0.1');
     });
 
     test('forwards socket stream errors onto the reply stream', () async {
@@ -267,13 +338,13 @@ void main() {
   });
 
   group('real transport lifecycle and failures', () {
-    test('default discovery binds loopback UDP, scans empty, and disposes',
-        () async {
+    test('default discovery binds the platform SSDP socket, scans empty, '
+        'and disposes', () async {
       final discovery = CastDiscovery(
         scanDuration: const Duration(milliseconds: 60),
       );
-      // No virtual receiver on the host loopback ports, so the scan ends empty
-      // and disposing releases the owned socket and HTTP client.
+      // No renderer answers the host probes, so the scan ends empty and
+      // disposing releases the owned socket and HTTP client.
       await discovery.start();
       expect(discovery.scanning, isFalse);
       expect(discovery.devices, isEmpty);
@@ -336,4 +407,28 @@ void main() {
       );
     });
   });
+}
+
+/// Records every datagram written by the transport so tests can assert which
+/// destination the SSDP probes use without sending real multicast packets.
+class _RecordingSsdpSocket implements RawDatagramSocket {
+  final List<({InternetAddress address, int port})> sends = [];
+
+  @override
+  int get port => 41900;
+
+  @override
+  int send(List<int> buffer, InternetAddress address, int port) {
+    sends.add((address: address, port: port));
+    return buffer.length;
+  }
+
+  @override
+  Datagram? receive() => null;
+
+  @override
+  void close() {}
+
+  @override
+  Object noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

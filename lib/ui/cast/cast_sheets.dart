@@ -9,9 +9,17 @@ import '../../cast/cast_service.dart';
 import '../../models.dart';
 import '../player/playback_sheets.dart';
 
-/// 投屏入口本轮仅在 iOS 展示：本机虚拟电视接收器是 iOS-only，其他平台暂无
-/// 可连设备。用 [defaultTargetPlatform] 而非 `dart:io` 以便测试覆盖平台门控。
+/// 投屏发送端入口在 iOS/Android 移动端展示：Dart DLNA 内核与 Go 局域网媒体
+/// 出口均平台中立。iOS 可连本机虚拟电视（loopback 自测），Android 连同一
+/// 局域网内的真实 DLNA 电视（无本机虚拟接收器）。用 [defaultTargetPlatform]
+/// 而非 `dart:io` 以便测试覆盖平台门控。
 bool get castEntrySupported =>
+    defaultTargetPlatform == TargetPlatform.iOS ||
+    defaultTargetPlatform == TargetPlatform.android;
+
+/// 本机虚拟电视接收器（UiKitView + Swift）仅 iOS 提供；Android 设置→诊断中
+/// 不展示该调试入口。
+bool get castVirtualReceiverSupported =>
     defaultTargetPlatform == TargetPlatform.iOS;
 
 /// 发起投屏所需的当前播放上下文。首集 [plan] 借自本机 [PlaybackSession]

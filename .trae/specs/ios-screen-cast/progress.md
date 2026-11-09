@@ -246,3 +246,16 @@
 - Files changed: .trae/specs/ios-screen-cast/{tasks,spec,progress}.md、AGENTS.md（仅文档）。
 - 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
 - Next steps：10b（Multicast entitlement 审批）、10d（真机机房）仍为外部阻塞，且是 10g 与 AirPlay-POC 的共同前置；具备硬件后按 10e 回归矩阵（海信/TCL 雷鸟/小米/创维酷开/华为 + 仅 DLNA 老盒 + 可选 Apple TV/索尼）与 10d 合并做 TR-10.2；10f（Android 发送端）与 10g 可在抽象层设计时统筹，避免协议分叉返工。
+
+## Round 16
+
+- 完成 Task 10f（Android 发送端入口），纯 Dart TDD（先 5 例新/改测试 RED：编译期 undefined + 门控断言失败，再 GREEN），零 Go/Swift/Manifest 改动、零新依赖。Task 1–9、Issue 3、10a/10c/10e 已闭环；10b（Apple Multicast entitlement 审批）、10d（真实电视硬件）、10g（乐播报价+前两项）外部阻塞，10f 是唯一可自主交付任务。
+- 门控拆分（lib/ui/cast/cast_sheets.dart）：`castEntrySupported` 由 iOS-only 扩为 iOS+Android（发送端 Dart 内核平台中立；Go `libduanju_core.so` 经 scripts/build_native.py c-shared 整包编译，Task 10a 的 castLanStart/Stop/Open/Release 自动随 Android 包）；新增 `castVirtualReceiverSupported`（仅 iOS），设置→诊断「投屏虚拟电视（调试）」改用它——Android 无 Swift 接收器/UiKitView，调试入口继续隐藏（既有 settings_diagnostics_cast_test 两例断言原样成立）。
+- 关键发现并修复（真机 Android 发现此前事实上不可用）：旧实现非 iOS 多播 M-SEARCH 走 `_sendMulticastIsolated()`——独立 anyIPv4 socket、发完等 100ms 即关；而 SSDP 应答是电视按 MX（≤2s）**单播回发送 socket** 的，探针已关、主 socket 又绑在 127.0.0.1（收不到局域网单播），真实电视永远发不现。重构 IoCastSsdpTransport 为两种自洽模式：多播开（非 iOS 默认）→ 主 socket 绑 0.0.0.0、M-SEARCH 从主 socket 直发，应答在整个 4s 扫描窗口可达；多播关（iOS 默认）→ 绑 127.0.0.1，行为与 Round 10 完全一致。`defaultSsdpTargets` 常量→`defaultSsdpTargetsForPlatform()`（iOS 仅 loopback:19001；Android 仅 239.255.255.250:1900，不做无意义 loopback 探测）；删除 `_sendMulticastIsolated`；新增 `bindsAnyInterface`。
+- Android 权限核实无需新增：SSDP/UPnP 应答为单播 UDP（INTERNET 已有，不需 MulticastLock——后者只挡入站多播 NOTIFY），DLNA 明文 HTTP 已有 usesCleartextTraffic=true；多播 NOTIFY 接收（CHANGE_WIFI_MULTICAST_STATE + 平台通道 MulticastLock）明确留 10d 按需补。
+- 测试：cast_io_transport_test.dart +4（any/loopback 绑定策略、平台默认目标、记录型假 RawDatagramSocket 断言多播探针走主 socket 且 loopback 模式零多播），cast_sheets_test.dart 门控 1 例改 2 例（入口 iOS+Android 真/macOS 假；接收器旗标仅 iOS）；顺带把两处过时测试名/注释改为平台中立表述。
+- 质量门全绿：flutter analyze 0 issue；flutter test --dart-define=DISABLE_REMOTE_IMAGES=true --coverage 336/336（Round 14 基线 331 +5）；cast_discovery.dart 与 cast_sheets.dart lcov 零未覆盖行（settings_sections.dart 仅改 1 行且被覆盖；cast_service.dart/core_bridge.dart 既有未覆盖防御分支非本轮 diff）；cd native && go test -race -count=1 ./... ok core 40.8s。
+- 文档：tasks.md Task 10f 标 [x] 并写证据；spec.md Open Question「TV 按钮是否 Android 同步显示」标 [x] 并记决策；AGENTS.md 端口条改写为按平台默认目标，新增「Android 发送端入口」条，SSDP 条重写为「Round 16 定稿」并删除与新方案矛盾的 Round 10「一次性探针 socket」旧规则。
+- Files changed: lib/cast/cast_discovery.dart、lib/ui/cast/cast_sheets.dart、lib/ui/settings/settings_sections.dart、test/cast/cast_io_transport_test.dart、test/ui/cast/cast_sheets_test.dart、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,spec,progress}.md。
+- 收尾：无 pbxproj/workspace/Manifest 改动；ios/Podfile.lock 保持 untracked。
+- Next steps：10b/10d/10g 仍全部外部阻塞（entitlement 审批、真机机房、乐播商务报价）；具备 Android 真机+同 WiFi 电视时执行 APK 构建装机并按 10e 回归矩阵做 TR-10.2（含验证多播发现、Range/206、是否需要 MulticastLock 接收 NOTIFY）；iOS entitlement 下发后 Task 10b 直接复用本轮模式②（any-bound socket 同样可达 loopback 虚拟电视）。

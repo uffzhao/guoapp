@@ -186,14 +186,23 @@ void main() {
     );
   });
 
-  group('castEntrySupported', () {
+  group('cast platform gates', () {
     tearDown(() => debugDefaultTargetPlatformOverride = null);
 
-    test('is true on iOS and false on Android', () {
+    test('sender entry is supported on iOS and Android only', () {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       expect(castEntrySupported, isTrue);
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      expect(castEntrySupported, isTrue);
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       expect(castEntrySupported, isFalse);
+    });
+
+    test('virtual receiver debug entry stays iOS only', () {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      expect(castVirtualReceiverSupported, isTrue);
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      expect(castVirtualReceiverSupported, isFalse);
     });
   });
 

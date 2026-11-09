@@ -147,7 +147,7 @@
 - [x] DLNA 之外是否需要 BDLE（乐播）/AirPlay 以覆盖真实智能电视：**Task 10e（Round 15）已决策**——保留自研 DLNA 为零授权费基线；大陆真机以乐播 LBLelinkKit 发送端-推送为主、DLNA 兜底（有条件 GO，前置商务报价 + Multicast entitlement + 真机 POC，落地 Task 10g）；否决自研 AirPlay 接收端 / Google Cast / Miracast / DIAL；AirPlay 发送端（AVRoutePickerView）因 libmpv 不接 AirPlay 路由、音量只能走系统且仅覆盖水货 Apple TV 与索尼/三星/LG，列 P2 延后。
 - [ ] 投屏连接成功后本机播放的最终策略：暂停且断开后保持暂停（当前默认）还是断开后自动从电视当前位置续播本机。
 - [ ] 「下一集」的媒体来源：投屏专用 `repository.resolve`（当前设计，与本机播放器解耦）还是镜像本机 `PlaybackSession`（实现更省但耦合本机播放态）。
-- [ ] TV 按钮是否在 Android 同步显示（发送端 Dart 平台中立，但接收器 iOS-only，Android 本轮无设备可连）。
+- [x] TV 按钮是否在 Android 同步显示：**Task 10f（Round 16）已决策并落地**——同步显示。发送端入口 iOS+Android（`castEntrySupported`），Dart DLNA 内核与 Go token 局域网出口平台中立；Android 多播发现改为主 socket 绑 `0.0.0.0` 直发 M-SEARCH（旧的 100ms 一次性探针 socket 收不到电视单播应答）。本机虚拟电视接收器 iOS-only（`castVirtualReceiverSupported`），Android 无调试入口；真机端到端留 Task 10d。
 - [ ] 多播发现受限时，是否在调试页提供「手动输入接收器地址 127.0.0.1:19001」作为兜底（loopback 单播已应足够，列为备选）。
 
 ## Critical Files for Implementation
