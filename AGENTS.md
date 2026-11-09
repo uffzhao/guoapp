@@ -58,6 +58,15 @@ aapt list <apk> | grep -E "lib/arm64-v8a/(libduanju_core|libflutter|libapp|libmp
 
 必须包含：`libduanju_core.so`、`libflutter.so`、`libapp.so`、`libmpv.so`、`libffmpegkit.so`。
 
+### Android 16 模拟器投屏冒烟（Task 10h/Round 17）
+
+- **冷启动命令（快照易损坏，勿用默认快启）**：`$ANDROID_HOME/emulator/emulator -avd Medium_Phone_API_36.1 -no-snapshot -no-boot-anim -gpu swiftshader_indirect -no-audio -no-metrics -memory 4096 -port 5554`。
+  - 快照损坏症状：`Missing section footer for … goldfish_address_space` / `Error -22 while loading VM state`，host GPU 模式还会 SIGSEGV(139) 或卡在 `Enabling Vulkan`；一律 `-no-snapshot -gpu swiftshader_indirect`。
+  - 默认 2GB RAM 在软解视频 + Google 系统应用 ANR 风暴下会拖死 system_server（DropBox `system_server_pre_watchdog`，全体进程 `DeadSystemException`，load avg≈35）；`-memory 4096` 并先 `pm disable-user --user 0` 禁掉 `com.google.android.apps.wellbeing/com.google.android.apps.messaging/com.google.android.as/com.google.android.googlequicksearchbox/com.google.android.feedback` 后稳定。
+  - swiftshader 软解下模拟器可真实出画（host GPU 模式的 libmpv EGL 黑屏结论不适用软解模式），但整机很慢，操作间隔留足。
+- **投屏冒烟结论**：TV 按钮、「投屏到电视」面板、扫描空态/重扫在 Android 运行时均正常且零 FATAL；**模拟器 slirp NAT 不转发 SSDP 多播，扫描必为空，这不是代码问题**——真实发现/出画/Range 206/控制只能在 Task 10d 用同 WiFi 真机+真电视验证。
+- 运行时取证：`DuanjuDevice` tag 确认机型（emulator/ranchu）；release 应用 `/proc/<pid>/maps` shell 无权读，库加载以 feed/播放正常供数为证；证据落 gitignored `build/verify/cast-android/rNN/`。
+
 ## 播放链路
 
 Dart `PlaybackLoader.load` → Go 核心返回本地代理地址（`http://127.0.0.1:<port>/...`，`app_stream.go` 的 `nativeStreamServer`）→ media_kit/libmpv 拉流播放。播放验证可通过：
@@ -186,7 +195,7 @@ xcrun devicectl device copy from --device 00008110-001A40DA01D9401E \
 - **协议**：仅 DLNA/UPnP MediaRenderer（SSDP 发现 + AVTransport/RenderingControl SOAP）。BDLE/AirPlay/DIAL 与真实局域网电视为后续（Task 10），本轮不做。
 - **协议路线决策（Task 10e/Round 15，详见 specs tasks.md）**：真实大陆电视路线 = 自研 DLNA 基线 + 乐播 `LBLelinkKit` 发送端**推送**为主、DLNA 兜底，未来收敛到 `CastTransport` 抽象（落地 Task 10g，受 Multicast entitlement/真机机房/乐播报价三个外部前置约束）；**禁止**自研/内置 AirPlay 接收端（MFi 认证芯片+FairPlay+国行零覆盖）、不逆向私有 Lelink、不引入 Google Cast/Miracast/DIAL；AirPlay **发送端**（AVRoutePickerView）P2 延后——libmpv 不接 AirPlay 路由需另起无头 AVPlayer，且音量只能走系统、cookie/自定义 header 不转发（token 必须在 URL 路径，现状即如此）。
 - **端口约定（仅 loopback）**：接收器 SSDP 应答 UDP `127.0.0.1:19001`；设备描述 + SOAP HTTP `127.0.0.1:18080`（`/description.xml`、`/control/avtransport`、`/control/rendering`）。发送端默认探测目标按平台区分（`defaultSsdpTargetsForPlatform()`）：iOS 只探 loopback 19001；Android 只探多播 `239.255.255.250:1900`（不做无意义 loopback 探测）。
-- **Android 发送端入口（Task 10f/Round 16）**：TV 按钮门控 `castEntrySupported`=iOS+Android；本机虚拟接收器门控 `castVirtualReceiverSupported`=仅 iOS（设置→诊断调试入口在 Android 隐藏，UiKitView 是 iOS-only）。Go 局域网出口随 `scripts/build_native.py --platform android` 的 c-shared 整包编译进 `libduanju_core.so`，castLan* action 与 iOS 同码路径，无需 Java/Kotlin 改动。Android 权限已齐：M-SEARCH 应答是**单播 UDP**（INTERNET 足够，不需要 MulticastLock）；DLNA 明文 HTTP 走 `usesCleartextTraffic=true`。要接收多播 NOTIFY 才需 `CHANGE_WIFI_MULTICAST_STATE`+MulticastLock（平台通道），留 Task 10d。
+- **Android 发送端入口（Task 10f/Round 16，构建与模拟器冒烟见 Task 10h/Round 17）**：TV 按钮门控 `castEntrySupported`=iOS+Android；本机虚拟接收器门控 `castVirtualReceiverSupported`=仅 iOS（设置→诊断调试入口在 Android 隐藏，UiKitView 是 iOS-only）。Go 局域网出口随 `scripts/build_native.py --platform android` 的 c-shared 整包编译进 `libduanju_core.so`，castLan* action 与 iOS 同码路径，无需 Java/Kotlin 改动；Round 17 已用 strings/aapt 与 APK 装机冒烟实证。Android 权限已齐：M-SEARCH 应答是**单播 UDP**（INTERNET 足够，不需要 MulticastLock）；DLNA 明文 HTTP 走 `usesCleartextTraffic=true`。要接收多播 NOTIFY 才需 `CHANGE_WIFI_MULTICAST_STATE`+MulticastLock（平台通道），留 Task 10d。
 - **SSDP 收发 socket 模式（Round 16 定稿，推翻 Round 10 的一次性探针写法）**：`IoCastSsdpTransport` 两种自洽模式——① iOS loopback 自测：多播关（无 entitlement 时异步 `EADDRNOTAVAIL` 会饿死发送 socket 的 read 事件），主 socket 绑 `127.0.0.1`；② Android 物理局域网：多播开，主 socket 绑 `0.0.0.0`，M-SEARCH **必须从主 socket 直发**——SSDP 应答是电视按 MX（最长约 2s）单播回发送 socket 的，100ms 即关的一次性 socket 必然收不到（Round 10 的 `_sendMulticastIsolated` 在 Android 事实上不可用，已删除）。未来 iOS 开 entitlement（Task 10b）后同模式 ② 即可（any-bound socket 仍可达 loopback 虚拟电视）。
 - **数据面零 Go 改动**：投屏 URL 直接复用当前会话 `PlaybackPlan.url`（`http://127.0.0.1:<port>/<token>/…` 的 CENC 解密后明文 MP4）。接收器与发送端同机同进程，AVPlayer 经 loopback 拉流（含 Range/206）。**禁止**改 `mp4_cenc.go`/`app_stream.go` 的会话/解密逻辑；loopback 自测路径不新增监听。真实局域网的 `0.0.0.0` 出口只允许走下文「局域网投屏出口」的默认关闭令牌门禁组件，不得另开裸监听或打开 Multicast entitlement。
 - **隔离重写**：发送端（纯 `dart:io`）与接收器（Swift + AVFoundation/Network）均按 UPnP 契约独立实现，**不得 vendor/拷贝** `BDByteCast` 或 `screen_cast_virtual_receiver` 源码，不引第三方 Flutter 依赖、不引 KMP/Gradle。

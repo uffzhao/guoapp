@@ -259,3 +259,15 @@
 - Files changed: lib/cast/cast_discovery.dart、lib/ui/cast/cast_sheets.dart、lib/ui/settings/settings_sections.dart、test/cast/cast_io_transport_test.dart、test/ui/cast/cast_sheets_test.dart、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,spec,progress}.md。
 - 收尾：无 pbxproj/workspace/Manifest 改动；ios/Podfile.lock 保持 untracked。
 - Next steps：10b/10d/10g 仍全部外部阻塞（entitlement 审批、真机机房、乐播商务报价）；具备 Android 真机+同 WiFi 电视时执行 APK 构建装机并按 10e 回归矩阵做 TR-10.2（含验证多播发现、Range/206、是否需要 MulticastLock 接收 NOTIFY）；iOS entitlement 下发后 Task 10b 直接复用本轮模式②（any-bound socket 同样可达 loopback 虚拟电视）。
+
+## Round 17
+
+- 任务选择：spec 内 Task 1–9、Issue 3、10a/10c/10e/10f 全部关闭，10b（Multicast entitlement 审批）、10d（真机电视硬件）、10g（乐播报价+前两项）仍外部阻塞。本轮选 Round 16 唯一明确遗留且可自主交付的验证项——Android 构建链与运行时冒烟，落为 Task 10h（零生产代码改动）。
+- 构建链实证（host 侧）：① `scripts/build_native.py --platform android --abi arm64-v8a` 成功产出 15.8MB `libduanju_core.so`；strings 含四个 castLan* action 与 castLanExit/castLanGrant 类型（castLanStart 因 Go 字符串合并存储无独立空终止，grep -x 不命中属正常），DuanjuRequest/DuanjuFree 导出符号在。② `flutter build apk --release --target-platform android-arm64 --dart-define=ALL_SOURCES=false --split-per-abi` 成功，app-arm64-v8a-release.apk 32.5MB；aapt 校验五个必需 .so（duanju_core/flutter/app/mpv/ffmpegkit）齐全。
+- 模拟器运行时冒烟（Medium_Phone_API_36.1/Android 16 arm64，证据 gitignored build/verify/cast-android/r17/ 共 15 张截图）：装机冷启零崩溃；Go 核心正常供数（首页/详情/播放，DuanjuDevice tag: emulator=true hardware=ranchu brand=google）；swiftshader 软解下播放器真实出画且 ep14→ep15 自动连播（host GPU 黑屏旧结论不适用软解）；播放页 header 运行时可见 TV 图标（10f 门控实证），点击弹出「投屏到电视」，扫描空态「未发现投屏设备」+「重新扫描」均正常，主会话约 18 分钟零 FATAL；两次框架级崩溃后冷启动复验 app 零 FATAL、feed 与观看进度（第15集）恢复。
+- 环境排障（非代码缺陷，已写入 AGENTS.md）：① AVD 默认快照损坏（goldfish_address_space section footer 缺失 / Error -22），host GPU 启动 SIGSEGV 或卡 Enabling Vulkan → 固定冷启参数 `-no-snapshot -gpu swiftshader_indirect -memory 4096`；② 2GB RAM 下软解视频+Google 系统应用 ANR 风暴两次拖死 system_server（system_server_pre_watchdog，DeadSystemException 全进程蔓延，非本 app FATAL），加内存并 `pm disable-user` 禁 wellbeing/messaging/as/quicksearchbox/feedback 后稳定；③ 模拟器 slirp NAT 不转发 SSDP 多播，扫描必为空属预期，真机发现仍留 10d；④ release 应用 /proc/<pid>/maps shell 无权读，库加载以业务供数正常为证。
+- 质量门全绿（本轮无 Dart/Go/Swift 生产代码改动，仍新鲜复跑）：flutter analyze = No issues found；flutter test --dart-define=DISABLE_REMOTE_IMAGES=true = 336/336；cd native && go test -race -count=1 ./... = ok core 41.3s。
+- 文档：tasks.md 新增 Task 10h[x] 并把 10f 遗留条改指 10h；AGENTS.md 新增「Android 16 模拟器投屏冒烟」操作小节（冷启命令/快照与内存坑/slirp 多播限制/取证手段），投屏章 Android 入口条补 10h 实证。
+- Files changed: AGENTS.md、.trae/specs/ios-screen-cast/{tasks,progress}.md（仅文档；APK/.so/截图均 gitignored）。
+- 收尾：模拟器已关闭；ios/Podfile.lock 保持 untracked；git 工作树仅文档改动。
+- Next steps：10b/10d/10g 仍全部外部阻塞（Apple 审批、同 WiFi 真机电视、乐播商务）。具备 Android 真机+同 WiFi 电视时按 AGENTS.md 冷启/装机流程执行 TR-10.2（多播发现、Range/206、Seek/音量/切集全链路，按需评估 MulticastLock 接收 NOTIFY）；iOS entitlement 下发后按 Round 16 模式②开启多播并合并同一机房窗口回归。

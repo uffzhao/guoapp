@@ -230,7 +230,7 @@
 - **真实局域网发现修复（关键）**：旧实现非 iOS 的多播 M-SEARCH 走「独立一次性 anyIPv4 socket、100ms 后即关」，而 SSDP 应答是电视按 MX（最长约 2s）**单播回发送 socket** 的，100ms 即关的探针 socket 永远收不到应答——Android 真机发现此前事实上不可用。`IoCastSsdpTransport` 改为两种自洽模式：多播开（非 iOS 默认）→ 主 socket 绑 `0.0.0.0` 并从主 socket 直接发多播，应答在整个扫描窗口可达；多播关（iOS 默认）→ 主 socket 绑 loopback，行为与 Round 10 完全一致。`defaultSsdpTargets` 常量替换为 `defaultSsdpTargetsForPlatform()`（iOS 仅 loopback 19001；Android 仅多播组，不做无意义的 loopback 探测）；删除 `_sendMulticastIsolated`；新增 `bindsAnyInterface` 只读属性。
 - **权限**：Android 无需新增——M-SEARCH 应答为单播 UDP，INTERNET 权限已有；DLNA 明文 HTTP 已有 `usesCleartextTraffic=true`。接收多播 NOTIFY（需 MulticastLock + CHANGE_WIFI_MULTICAST_STATE，平台通道）留 Task 10d 按需补。
 - **测试**：cast_io_transport_test.dart +4（多播启用绑 any/禁用绑 loopback、平台默认目标、多播探针走主 socket 的记录型假 socket 断言、loopback 模式零多播探针），cast_sheets_test.dart 门控组改 2 例（入口 iOS+Android 真/macOS 假；接收器旗标仅 iOS 真）；336/336 全绿，改动的 cast_discovery.dart/cast_sheets.dart lcov 零未覆盖行，`flutter analyze` 0 issue，`go test -race` ok 40.8s（本轮无 Go/Swift 改动）。
-- **遗留**：同 WiFi 真实电视发现/出画/Range 206/控制全链路仍属 Task 10d（真机硬件阻塞）；Android 构建链（APK 装机）未在本轮执行，代码路径与 iOS LAN 模式共用，10d 窗口合并验证。
+- **遗留**：同 WiFi 真实电视发现/出画/Range 206/控制全链路仍属 Task 10d（真机硬件阻塞）；Android 构建链（APK 装机）与模拟器冒烟已在 Round 17 由 Task 10h 补齐，真机电视端到端仍留 10d 窗口。
 
 ### [ ] Task 10g: 乐播 LBLelinkKit 发送端（推送）集成 + CastTransport 抽象（Task 10e 决策落地）
 - **Priority**: low（受外部前置约束，不早于 10b/10d）
@@ -240,6 +240,14 @@
   - iOS 自建 MethodChannel 薄封装 `pod 'LBLelinkKit'`（**仅推送、不做 ReplayKit 镜像**），新增 `LeboTransport`；Lelink 优先 + DLNA 兜底，发现结果按 UDN/IP 去重合并；Info.plist 增 `NSBonjourServices=_leboremote._tcp`（ATS/ATT 文案合规核查）。
   - 数据面继续走 10a/10c token 局域网出口（明文 MP4 + Range/206）；POC 必验鉴权 MP4/HLS、Range seek、进度回调、切集与 6 品牌真机；二进制仅在签约/报价落地后引入，包体增量实测（真机切片约 4.8MB）。
 - **Acceptance Criteria Addressed**: 无（Open Question 落地，不属 AC-1～AC-10）
+
+### [x] Task 10h: Android 构建链与模拟器冒烟验证（Round 17 完成，10f 遗留；真机 TR-10.2 仍留 10d）
+- **Depends On**: Task 10f；真机电视发现/出画部分仍属 10d（外部硬件阻塞）
+- **动机**: Round 16 明确遗留「Android 构建链（APK 装机）未执行」——castLan* FFI 与发送端入口只是代码路径上随 Android 包，从未在 Android 运行时验证。
+- **构建链（host 侧全绿）**:`python3 scripts/build_native.py --platform android --abi arm64-v8a` 产出 15.8MB `libduanju_core.so`，strings 含 `castLanStart/castLanStop/castLanOpen/castLanRelease` 与 `castLanExit/castLanGrant` 类型，导出 `DuanjuRequest/DuanjuFree`；`flutter build apk --release --target-platform android-arm64 --dart-define=ALL_SOURCES=false --split-per-abi` 成功（app-arm64-v8a-release.apk 32.5MB），aapt 校验五个必需 .so（duanju_core/flutter/app/mpv/ffmpegkit）齐全。
+- **模拟器运行时冒烟（Medium_Phone_API_36.1, Android 16 arm64, 证据 gitignored `build/verify/cast-android/r17/`）**:装机后冷启动 0 崩溃；Go 核心正常供数（首页 feed + 详情 + 播放，`DuanjuDevice: deviceInfo emulator=true hardware=ranchu`）；播放器真实出画（ep14→ep15 自动连播，swiftshader 软解）；**播放页 header 运行时显示 TV 图标（10f 门控真机实证）**；点击弹出「投屏到电视」面板，扫描后正确显示空态「未发现投屏设备/请确认设备已开启后重新扫描」+「重新扫描」，重扫可用；主会话约 18 分钟零 FATAL；框架崩溃后冷启动复验 pid 存活、0 FATAL、feed 与观看进度（第15集）正常恢复。
+- **环境事实（非代码缺陷）**:① AVD 快照损坏（`Missing section footer…Error -22 loading VM state`，host GPU 启动直接 SIGSEGV/卡 Vulkan init），必须 `-no-snapshot -gpu swiftshader_indirect` 冷启；② 默认 2GB RAM 在软解视频+系统应用 ANR 风暴下触发两次 system_server watchdog 死亡（`system_server_pre_watchdog`，load avg≈35，全体进程 `DeadSystemException`），加 `-memory 4096` 并 `pm disable-user` 禁 wellbeing/messaging/as 等 Google 包后稳定；③ 模拟器 slirp NAT 不转发 SSDP 多播，扫描必为空属预期——真实发现/出画/Range 206/控制仍是 10d。
+- **结论**:Android 发送端的构建、装机、入口、面板与扫描生命周期在运行时全部验证通过；10d 仅差物理局域网+真机电视，无新增代码改动。
 
 ---
 
