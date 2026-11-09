@@ -218,3 +218,20 @@
 - Files changed: native/core/cast_lan_exit.go（新）、native/core/cast_lan_exit_test.go（新）、native/core/app_runtime.go（仅增量字段/分支）、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,progress}.md。
 - 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
 - Next steps：10b 阻塞于 Apple Multicast entitlement 审批、10d 阻塞于真实电视硬件，均非自主可解；具备条件后先做 10c（CastService 局域网模式调 4 个 FFI action，会话有效期开放/断连 release/退出 stop），再做 10d 真机 TR-10.2；10e/10f 按需排期。
+
+## Round 14
+
+- 完成 Task 10c：局域网出口的 Dart 接线（纯 Dart，无 Go/Swift 改动），TDD 逐行为 RED→GREEN，把 Round 13 的 4 个 FFI action 接入投屏会话生命周期；loopback 自测路径行为完全不变。
+- 接线要点：
+  - lib/cast/cast_device.dart 新增 isLoopback（127.0.0.1/localhost/::1）区分虚拟电视与真实电视。
+  - lib/cast/cast_lan_exit.dart（新）：CastLanEndpoint（port/addresses/url）/CastLanGrant（url/token）FFI 载荷 + fromJson。
+  - lib/core_bridge.dart：AppRepository 增 4 个带默认实现的方法（start/open 默认抛「当前环境不支持局域网投屏」，stop/release 默认 no-op，FakeRepository 零改动即可编译）；NativeRepository 经 _call 发 castLanStart/castLanStop/castLanOpen(targetUrl)/castLanRelease(castToken)。
+  - lib/cast/cast_service.dart：LAN 设备 connect 先 castLanStart——成功即注册 _lanMode/_lanEndpoint（关键：不能等连接成功，否则 pending 连接被中断时出口泄漏，测试 disconnect during a pending connect revokes the grant once 锁定）；cast-owned 明文 plan 经 castLanOpen 取 grant，以 grant.url 作 SetAVTransportURI；_next 对新集 open 新 grant，setUri/play 成功后才 release 旧 grant，失败释放新 grant + plan 并保留当前投屏；_shutdownClient 先 release owned grant 再 castLanStop；dispose best-effort 回收；所有新错误经 castResolveErrorMessage 给中文 fallback。
+  - 调试页新增「局域网投屏出口（自检）」卡：运行状态/电视回连地址/错误文本/启动-停止互斥按钮；自检启动仅页面保活，离开即 stop。
+- 过程修复：dispose 初版用 unawaited(Future(() => stop))（零延时 timer），widget 替换后单次 tester.pump() 不触发，离开页面自动 stop 用例失败；改 Future.sync 同步发起后通过。
+- 测试：cast_lan_exit_test.dart 3 例（新）、cast_device_test.dart 2 例（新）、cast_service_test.dart 增 lan exit casting 11 例（共 53）、virtual_tv_debug_page_test.dart 增 4 例（useTallSurface 1170x2200 解决 ListView 懒加载，共 20）。
+- 质量门全绿：flutter analyze 0 issue；flutter test --dart-define=DISABLE_REMOTE_IMAGES=true --coverage 331/331（311 基线 +20 新）；lcov 中 cast_lan_exit.dart/cast_device.dart/cast_service.dart/virtual_tv_debug_page.dart/core_bridge.dart 零未覆盖行；cd native && go test -race -count=1 ./... ok core 41.1s（无 Go 改动）。
+- 文档：tasks.md Task 10c 标 [x] 并写完成证据；AGENTS.md 把「新增 Dart 接线必须遵守…」改写为已落地的生命周期约定（start 成功即注册、每集独立 grant、切集成功后才 release 旧 grant、dispose Future.sync 教训）。
+- Files changed: lib/cast/cast_lan_exit.dart（新）、lib/cast/cast_device.dart、lib/core_bridge.dart、lib/cast/cast_service.dart、lib/ui/cast/virtual_tv_debug_page.dart、test/cast/cast_lan_exit_test.dart（新）、test/cast/cast_device_test.dart（新）、test/cast/cast_service_test.dart、test/ui/cast/virtual_tv_debug_page_test.dart、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,progress}.md。
+- 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
+- Next steps：10b 仍阻塞于 Apple Multicast entitlement 审批、10d 仍阻塞于真实电视硬件（10c 接线已就绪，具备条件即可做真机 TR-10.2：同 WiFi 发现/出画/Range 206/控制全链路）；10e（BDLE/AirPlay 评估）/10f（Android 发送端入口）按需排期。

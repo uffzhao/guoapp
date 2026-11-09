@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:duanju_app/cast/cast_lan_exit.dart';
 import 'package:duanju_app/cast/virtual_receiver_host.dart';
+import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/ui/app_scope.dart';
 import 'package:duanju_app/ui/cast/virtual_tv_debug_page.dart';
@@ -63,6 +65,28 @@ class _FakeHost implements VirtualReceiverHost {
   void emitError(Object error) => controller.addError(error);
 }
 
+class _LanRepository extends FakeRepository {
+  Object? startError;
+  int starts = 0;
+  int stops = 0;
+
+  @override
+  Future<CastLanEndpoint> castLanStart() async {
+    if (startError != null) throw startError!;
+    starts++;
+    return const CastLanEndpoint(
+      port: 53120,
+      addresses: ['192.168.1.5'],
+      url: 'http://192.168.1.5:53120',
+    );
+  }
+
+  @override
+  Future<void> castLanStop() async {
+    stops++;
+  }
+}
+
 VirtualReceiverStatus _status({
   bool running = true,
   String state = castStatePlaying,
@@ -86,11 +110,16 @@ void main() {
 
   late _FakeHost hostApi;
 
-  Widget boil(LocalStore store, _FakeHost host, {VirtualTvViewBuilder? view}) =>
+  Widget boil(
+    LocalStore store,
+    _FakeHost host, {
+    VirtualTvViewBuilder? view,
+    AppRepository? repository,
+  }) =>
       MaterialApp(
         home: Scaffold(
           body: AppScope(
-            repository: FakeRepository(),
+            repository: repository ?? FakeRepository(),
             child: VirtualTvDebugPage(
               store: store,
               host: host,
@@ -377,6 +406,115 @@ void main() {
         // addTearDown runs.
         debugDefaultTargetPlatformOverride = null;
       }
+    });
+  });
+
+  group('lan exit self-check card', () {
+    // The card sits below the 16:9 surface and status card; give the lazy
+    // ListView a tall viewport so every child is built without scrolling.
+    void useTallSurface(WidgetTester tester) {
+      tester.view.physicalSize = const Size(1170, 2200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+    }
+
+    testWidgets('shows the idle exit with only the start action enabled',
+        (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      final lan = _LanRepository();
+
+      await tester.pumpWidget(
+        boil(store, hostApi, repository: lan),
+      );
+
+      expect(find.text('局域网投屏出口（自检）'), findsOneWidget);
+      expect(find.text('未运行'), findsOneWidget);
+      expect(
+        tester.widget<OutlinedButton>(
+          find.widgetWithText(OutlinedButton, '启动出口'),
+        ).onPressed,
+        isNotNull,
+      );
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, '停止出口'),
+            )
+            .onPressed,
+        isNull,
+      );
+    });
+
+    testWidgets('starting shows the bound address and stopping returns idle',
+        (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      final lan = _LanRepository();
+
+      await tester.pumpWidget(boil(store, hostApi, repository: lan));
+      await tester.tap(find.widgetWithText(OutlinedButton, '启动出口'));
+      await tester.pumpAndSettle();
+
+      expect(lan.starts, 1);
+      expect(find.text('运行中'), findsOneWidget);
+      expect(find.textContaining('192.168.1.5:53120'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, '停止出口'),
+            )
+            .onPressed,
+        isNotNull,
+      );
+
+      await tester.tap(find.widgetWithText(FilledButton, '停止出口'));
+      await tester.pumpAndSettle();
+
+      expect(lan.stops, 1);
+      expect(find.text('未运行'), findsOneWidget);
+      expect(find.textContaining('192.168.1.5:53120'), findsNothing);
+    });
+
+    testWidgets('a start failure is reported inside the card',
+        (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      final lan = _LanRepository()
+        ..startError = AppFailure('无法启动局域网投屏出口');
+
+      await tester.pumpWidget(boil(store, hostApi, repository: lan));
+      await tester.tap(find.widgetWithText(OutlinedButton, '启动出口'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('无法启动局域网投屏出口'), findsOneWidget);
+      expect(find.text('未运行'), findsOneWidget);
+    });
+
+    testWidgets('leaving the page after a self-check start stops the exit',
+        (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      final lan = _LanRepository();
+
+      await tester.pumpWidget(boil(store, hostApi, repository: lan));
+      await tester.tap(find.widgetWithText(OutlinedButton, '启动出口'));
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AppScope(
+              repository: lan,
+              child: const SizedBox(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(lan.stops, 1);
     });
   });
 }

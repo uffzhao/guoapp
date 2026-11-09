@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'models.dart';
 import 'danmaku_models.dart';
+import 'cast/cast_lan_exit.dart';
 import 'background_downloads.dart';
 import 'local_store.dart';
 import 'app_build.dart';
@@ -171,6 +172,15 @@ abstract class AppRepository {
   Future<PlaybackPlan> fallback(PlaybackPlan current);
   Future<void> cancelPlayback();
   Future<void> release(String session);
+
+  // Token-gated LAN media exit (Task 10). Defaults keep non-native
+  // repositories loopback-only; only NativeRepository starts a listener.
+  Future<CastLanEndpoint> castLanStart() async =>
+      throw AppFailure('当前环境不支持局域网投屏');
+  Future<void> castLanStop() async {}
+  Future<CastLanGrant> castLanOpen(String targetUrl) async =>
+      throw AppFailure('当前环境不支持局域网投屏');
+  Future<void> castLanRelease(String castToken) async {}
 }
 
 class NativeRepository extends AppRepository {
@@ -881,6 +891,29 @@ class NativeRepository extends AppRepository {
     }
     try {
       await _call({'action': 'release', 'session': session});
+    } catch (_) {}
+  }
+
+  @override
+  Future<CastLanEndpoint> castLanStart() async =>
+      CastLanEndpoint.fromJson(await _call({'action': 'castLanStart'}));
+
+  @override
+  Future<void> castLanStop() async {
+    await _call({'action': 'castLanStop'});
+  }
+
+  @override
+  Future<CastLanGrant> castLanOpen(String targetUrl) async =>
+      CastLanGrant.fromJson(
+        await _call({'action': 'castLanOpen', 'targetUrl': targetUrl}),
+      );
+
+  @override
+  Future<void> castLanRelease(String castToken) async {
+    if (castToken.isEmpty) return;
+    try {
+      await _call({'action': 'castLanRelease', 'castToken': castToken});
     } catch (_) {}
   }
 }

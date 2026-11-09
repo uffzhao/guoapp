@@ -8,6 +8,7 @@ import 'cast_device.dart';
 import 'cast_discovery.dart';
 import 'cast_dlna_client.dart';
 import 'cast_error_mapper.dart';
+import 'cast_lan_exit.dart';
 
 /// High-level cast connection state consumed by the player UI.
 enum CastStatus { idle, scanning, connecting, connected, error }
@@ -65,6 +66,11 @@ class CastService extends ChangeNotifier {
   DlnaTransportState? _transport;
   int _volume = 0;
 
+  // LAN media exit state (only used when the renderer is not loopback).
+  bool _lanMode = false;
+  CastLanEndpoint? _lanEndpoint;
+  String? _lanToken;
+
   Timer? _pollTimer;
   int _generation = 0;
   int _pollFailures = 0;
@@ -90,6 +96,14 @@ class CastService extends ChangeNotifier {
       ? _episodes![_index].title
       : '';
   String? get currentUrl => _plan?.url;
+
+  /// Whether the active cast reaches a physical LAN TV through the token-gated
+  /// media exit (false for the on-phone loopback virtual TV).
+  bool get lanMode => _lanMode;
+
+  /// Bound address/port of the running LAN exit during a LAN cast.
+  CastLanEndpoint? get lanEndpoint => _lanEndpoint;
+
   bool get hasNext =>
       _episodes != null && _index >= 0 && _index + 1 < _episodes!.length;
 
@@ -142,6 +156,31 @@ class CastService extends ChangeNotifier {
       return false;
     }
 
+    // A physical LAN TV cannot reach phone-only loopback URLs: open the
+    // token-gated media exit before touching the renderer. Idempotent in Go.
+    final lan = !device.isLoopback;
+    CastLanEndpoint? endpoint;
+    if (lan) {
+      try {
+        endpoint = await _repository.castLanStart();
+      } on Object catch (error) {
+        if (!_stale(generation)) {
+          _enterError(
+            castResolveErrorMessage(
+              error,
+              fallback: '无法启动局域网投屏，请确认手机与电视连接同一网络',
+            ),
+          );
+        }
+        return false;
+      }
+      if (_stale(generation)) return false;
+      // Register the running exit immediately so a preempting disconnect
+      // revokes the grant and closes the listener even mid-connect.
+      _lanMode = true;
+      _lanEndpoint = endpoint;
+    }
+
     // The TV (AVPlayer) only decodes plaintext. A non-empty decryptionKey
     // marks a Go session that fell back to encrypted passthrough for the
     // local libmpv player; hand that URL to the TV would fail to decode.
@@ -156,9 +195,39 @@ class CastService extends ChangeNotifier {
         generation: generation,
         unsupportedMessage: '当前集暂不支持投屏，请稍后重试或换一集',
       );
-      if (resolved == null) return false;
+      if (resolved == null) {
+        if (lan && !_stale(generation)) await _teardownLanExit();
+        return false;
+      }
       castPlan = resolved;
       castOwnedPlan = true;
+    }
+
+    // Loopback renderer consumes the proxy URL directly; a LAN renderer gets
+    // a one-token reverse-proxy URL onto the exact plaintext loopback source.
+    var mediaUrl = castPlan.url;
+    if (lan) {
+      final CastLanGrant grant;
+      try {
+        grant = await _repository.castLanOpen(castPlan.url);
+      } on Object catch (error) {
+        if (castOwnedPlan) await _repository.release(castPlan.session);
+        if (_stale(generation)) return false;
+        await _teardownLanExit();
+        _enterError(
+          castResolveErrorMessage(error, fallback: '无法获取投屏播放地址'),
+        );
+        return false;
+      }
+      if (_stale(generation)) {
+        // The grant was minted after a preempting teardown; nobody else knows
+        // this token, so revoke it here.
+        await _repository.castLanRelease(grant.token);
+        if (castOwnedPlan) await _repository.release(castPlan.session);
+        return false;
+      }
+      _lanToken = grant.token;
+      mediaUrl = grant.url;
     }
 
     final client = _clientFactory(device);
@@ -166,7 +235,7 @@ class CastService extends ChangeNotifier {
     _device = device;
 
     try {
-      await client.setUri(castPlan.url, title: episodes[index].title);
+      await client.setUri(mediaUrl, title: episodes[index].title);
       if (_stale(generation)) {
         if (castOwnedPlan) await _repository.release(castPlan.session);
         return false;
@@ -179,6 +248,7 @@ class CastService extends ChangeNotifier {
     } on Object {
       if (castOwnedPlan) await _repository.release(castPlan.session);
       if (_stale(generation)) return false;
+      if (lan) await _teardownLanExit();
       client.close();
       if (identical(_client, client)) {
         _client = null;
@@ -193,6 +263,8 @@ class CastService extends ChangeNotifier {
     _index = index;
     _plan = castPlan;
     if (castOwnedPlan) _ownedSessions.add(castPlan.session);
+    _lanMode = lan;
+    _lanEndpoint = endpoint;
     _position = Duration.zero;
     _duration = null;
     _transport = null;
@@ -269,7 +341,16 @@ class CastService extends ChangeNotifier {
       }
       client.close();
     }
+    final lanToken = _lanToken;
+    final lanActive = _lanMode;
+    _lanToken = null;
+    _lanEndpoint = null;
+    _lanMode = false;
     await _releaseOwnedSessions();
+    if (lanToken != null && lanToken.isNotEmpty) {
+      await _repository.castLanRelease(lanToken);
+    }
+    if (lanActive) await _stopLanExit();
     _client = null;
     _device = null;
     _plan = null;
@@ -280,6 +361,29 @@ class CastService extends ChangeNotifier {
     _duration = null;
     _transport = null;
     _volume = 0;
+  }
+
+  /// Best-effort stop of the LAN listener (Go also revokes every grant).
+  Future<void> _stopLanExit() async {
+    try {
+      await _repository.castLanStop();
+    } on Object {
+      // Teardown must complete even if the core call fails.
+    }
+  }
+
+  /// Revokes the current grant and closes the LAN exit after a failed
+  /// connect of a LAN renderer (or when abandoning a connect before the
+  /// renderer has accepted the media).
+  Future<void> _teardownLanExit() async {
+    final token = _lanToken;
+    _lanToken = null;
+    _lanEndpoint = null;
+    _lanMode = false;
+    if (token != null && token.isNotEmpty) {
+      await _repository.castLanRelease(token);
+    }
+    await _stopLanExit();
   }
 
   Future<void> _releaseOwnedSessions() async {
@@ -406,25 +510,68 @@ class CastService extends ChangeNotifier {
       return false;
     }
 
+    // In LAN mode the new episode needs its own grant; the previous token is
+    // revoked only after the renderer has accepted the new URL.
+    var mediaUrl = plan.url;
+    String? newLanToken;
+    if (_lanMode) {
+      final CastLanGrant grant;
+      try {
+        grant = await _repository.castLanOpen(plan.url);
+      } on Object catch (error) {
+        await _repository.release(plan.session);
+        if (!_stale(generation)) {
+          _enterError(
+            castResolveErrorMessage(
+              error,
+              fallback: '无法获取下一集播放地址',
+            ),
+          );
+        }
+        return false;
+      }
+      if (_stale(generation) || !identical(_client, client)) {
+        await _repository.castLanRelease(grant.token);
+        await _repository.release(plan.session);
+        return false;
+      }
+      newLanToken = grant.token;
+      mediaUrl = grant.url;
+    }
+
     try {
-      await client.setUri(plan.url, title: episodes[nextIndex].title);
+      await client.setUri(mediaUrl, title: episodes[nextIndex].title);
       if (_stale(generation)) {
+        if (newLanToken != null) {
+          await _repository.castLanRelease(newLanToken);
+        }
         await _repository.release(plan.session);
         return false;
       }
       await client.play();
       if (_stale(generation)) {
+        if (newLanToken != null) {
+          await _repository.castLanRelease(newLanToken);
+        }
         await _repository.release(plan.session);
         return false;
       }
     } on Object {
+      if (newLanToken != null) await _repository.castLanRelease(newLanToken);
       await _repository.release(plan.session);
       if (!_stale(generation)) _enterError('无法投放下一集');
       return false;
     }
 
     final previous = _plan;
+    final previousToken = _lanToken;
     _plan = plan;
+    if (_lanMode) {
+      _lanToken = newLanToken;
+      if (previousToken != null && previousToken.isNotEmpty) {
+        await _repository.castLanRelease(previousToken);
+      }
+    }
     if (previous != null && _ownedSessions.remove(previous.session)) {
       await _repository.release(previous.session);
     }
@@ -495,6 +642,11 @@ class CastService extends ChangeNotifier {
     _pollTimer?.cancel();
     _discovery.removeListener(_onDiscoveryChanged);
     final client = _client;
+    final lanToken = _lanToken;
+    final lanActive = _lanMode;
+    _lanToken = null;
+    _lanEndpoint = null;
+    _lanMode = false;
     if (client != null) {
       unawaited(
         Future(() async {
@@ -508,6 +660,18 @@ class CastService extends ChangeNotifier {
       );
     }
     unawaited(_releaseOwnedSessions());
+    if (lanToken != null && lanToken.isNotEmpty) {
+      unawaited(
+        Future(() async {
+          try {
+            await _repository.castLanRelease(lanToken);
+          } on Object {
+            // Best-effort grant revocation.
+          }
+        }),
+      );
+    }
+    if (lanActive) unawaited(Future(_stopLanExit));
     if (_ownsDiscovery) _discovery.dispose();
     super.dispose();
   }

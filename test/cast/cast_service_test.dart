@@ -4,6 +4,7 @@ import 'package:duanju_app/cast/cast_device.dart';
 import 'package:duanju_app/cast/cast_discovery.dart';
 import 'package:duanju_app/cast/cast_dlna_client.dart';
 import 'package:duanju_app/cast/cast_error_mapper.dart';
+import 'package:duanju_app/cast/cast_lan_exit.dart';
 import 'package:duanju_app/cast/cast_service.dart';
 import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/models.dart';
@@ -148,6 +149,49 @@ class _CastRepository extends FakeRepository {
   bool resolveFallback = false;
   int plans = 0;
 
+  // Token-gated LAN exit recording.
+  int lanPort = 53120;
+  String lanHost = '192.168.1.5';
+  Object? lanStartError;
+  Object? lanOpenError;
+  int lanStartCount = 0;
+  int lanStopCount = 0;
+  final List<String> lanOpenedTargets = <String>[];
+  final List<String> lanReleasedTokens = <String>[];
+  int _grants = 0;
+
+  @override
+  Future<CastLanEndpoint> castLanStart() async {
+    if (lanStartError != null) throw lanStartError!;
+    lanStartCount++;
+    return CastLanEndpoint(
+      port: lanPort,
+      addresses: [lanHost],
+      url: 'http://$lanHost:$lanPort',
+    );
+  }
+
+  @override
+  Future<void> castLanStop() async {
+    lanStopCount++;
+  }
+
+  @override
+  Future<CastLanGrant> castLanOpen(String targetUrl) async {
+    if (lanOpenError != null) throw lanOpenError!;
+    lanOpenedTargets.add(targetUrl);
+    _grants++;
+    return CastLanGrant(
+      url: 'http://$lanHost:$lanPort/cast/token$_grants/media.mp4',
+      token: 'token$_grants',
+    );
+  }
+
+  @override
+  Future<void> castLanRelease(String castToken) async {
+    lanReleasedTokens.add(castToken);
+  }
+
   @override
   Future<PlaybackPlan> resolve(
     Drama drama,
@@ -185,6 +229,18 @@ CastDevice _tvDevice({String udn = 'uuid:tv-1'}) => CastDevice(
           Uri.parse('http://127.0.0.1:18080/control/avtransport'),
       renderingControlUrl:
           Uri.parse('http://127.0.0.1:18080/control/rendering'),
+    );
+
+CastDevice _lanDevice({String udn = 'uuid:real-tv'}) => CastDevice(
+      usn: '$udn::urn:schemas-upnp-org:device:MediaRenderer:1',
+      udn: udn,
+      friendlyName: '客厅电视',
+      location: Uri.parse('http://192.168.1.20:18080/description.xml'),
+      baseUrl: Uri.parse('http://192.168.1.20:18080'),
+      avTransportControlUrl:
+          Uri.parse('http://192.168.1.20:18080/control/avtransport'),
+      renderingControlUrl:
+          Uri.parse('http://192.168.1.20:18080/control/rendering'),
     );
 
 void main() {
@@ -925,6 +981,216 @@ void main() {
       expect(connected, isFalse);
       expect(service.status, CastStatus.error);
       expect(service.errorMessage, isNotEmpty);
+    });
+  });
+
+  group('lan exit casting', () {
+    test('connect to a LAN renderer hands a token grant URL to the TV',
+        () async {
+      final service = build();
+
+      final connected = await connect(service, device: _lanDevice());
+
+      expect(connected, isTrue);
+      expect(service.lanMode, isTrue);
+      expect(service.lanEndpoint?.port, 53120);
+      expect(repository.lanStartCount, 1);
+      expect(repository.lanOpenedTargets, [
+        'http://127.0.0.1:9/local.mp4',
+      ]);
+      expect(
+        activeClient!.calls.first,
+        'setUri:http://192.168.1.5:53120/cast/token1/media.mp4#第1集',
+      );
+      // The service keeps tracking the loopback source plan, not the grant.
+      expect(service.currentUrl, 'http://127.0.0.1:9/local.mp4');
+
+      await service.disconnect();
+      expect(repository.lanReleasedTokens, ['token1']);
+      expect(repository.lanStopCount, 1);
+      expect(service.lanMode, isFalse);
+      expect(service.lanEndpoint, isNull);
+    });
+
+    test('loopback casting never opens the LAN exit', () async {
+      final service = build();
+
+      await connect(service);
+      await service.disconnect();
+
+      expect(service.lanMode, isFalse);
+      expect(repository.lanStartCount, 0);
+      expect(repository.lanOpenedTargets, isEmpty);
+      expect(repository.lanReleasedTokens, isEmpty);
+      expect(repository.lanStopCount, 0);
+    });
+
+    test('encrypted borrowed plan is re-resolved plaintext before the grant',
+        () async {
+      final service = build();
+
+      final connected = await connect(
+        service,
+        device: _lanDevice(),
+        withPlan: plan(decryptionKey: 'aabbcc'),
+      );
+
+      expect(connected, isTrue);
+      expect(
+        repository.lanOpenedTargets.single,
+        'http://127.0.0.1:9/cast-1.mp4',
+      );
+      expect(
+        activeClient!.calls.first,
+        'setUri:http://192.168.1.5:53120/cast/token1/media.mp4#第1集',
+      );
+
+      await service.disconnect();
+      expect(repository.lanReleasedTokens, ['token1']);
+      expect(repository.releases, contains('cast-session-1'));
+    });
+
+    test('next episode swaps grants and keeps the borrowed session alive',
+        () async {
+      final service = build();
+      await connect(service, device: _lanDevice());
+
+      final ok = await service.next();
+
+      expect(ok, isTrue);
+      expect(repository.lanOpenedTargets, [
+        'http://127.0.0.1:9/local.mp4',
+        'http://127.0.0.1:9/cast-1.mp4',
+      ]);
+      expect(
+        activeClient!.calls,
+        contains(
+          'setUri:http://192.168.1.5:53120/cast/token2/media.mp4#第2集',
+        ),
+      );
+      expect(repository.lanReleasedTokens, ['token1']);
+      // The borrowed local session belongs to PlaybackSession and survives.
+      expect(repository.releases, isNot(contains('local-session')));
+
+      await service.disconnect();
+      expect(repository.lanReleasedTokens.last, 'token2');
+      expect(repository.releases, contains('cast-session-1'));
+    });
+
+    test('grant failure while switching episode keeps the current cast alive',
+        () async {
+      final service = build();
+      await connect(service, device: _lanDevice());
+      repository.lanOpenError = AppFailure('无法生成投屏访问凭证');
+
+      final ok = await service.next();
+
+      expect(ok, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.errorMessage, '无法生成投屏访问凭证');
+      expect(repository.releases, contains('cast-session-1'));
+      expect(repository.lanReleasedTokens, isEmpty);
+      expect(repository.lanStopCount, 0);
+      expect(
+        activeClient!.calls.where((c) => c.startsWith('setUri')),
+        hasLength(1),
+      );
+    });
+
+    test('a SetAVTransportURI failure revokes the grant and stops the exit',
+        () async {
+      final failing = _FakeClient(_lanDevice())..failure = 'offline';
+      nextClient = failing;
+      final service = build();
+
+      final connected = await connect(service, device: _lanDevice());
+
+      expect(connected, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(repository.lanReleasedTokens, ['token1']);
+      expect(repository.lanStopCount, 1);
+      expect(failing.closed, isTrue);
+    });
+
+    test('castLanStart failure normalises the error and never opens a grant',
+        () async {
+      repository.lanStartError = AppFailure('context canceled');
+      final service = build();
+
+      final connected = await connect(service, device: _lanDevice());
+
+      expect(connected, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.errorMessage, castNetworkInterruptedMessage);
+      expect(repository.lanOpenedTargets, isEmpty);
+      expect(repository.lanStopCount, 0);
+      expect(clients, isEmpty);
+    });
+
+    test('castLanOpen failure stops the exit and reports the cause', () async {
+      repository.lanOpenError = AppFailure('无法生成投屏访问凭证');
+      final service = build();
+
+      final connected = await connect(service, device: _lanDevice());
+
+      expect(connected, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.errorMessage, '无法生成投屏访问凭证');
+      expect(repository.lanStopCount, 1);
+      expect(clients, isEmpty);
+    });
+
+    test('disconnect during a pending connect revokes the grant once',
+        () async {
+      final pending = _FakeClient(_lanDevice());
+      final gate = Completer<void>();
+      pending.setUriGate = gate;
+      nextClient = pending;
+      final service = build();
+
+      final connected = connect(service, device: _lanDevice());
+      await Future.doWhile(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+        return !pending.calls.any((c) => c.startsWith('setUri'));
+      });
+      await service.disconnect();
+      gate.complete();
+
+      await expectLater(connected, completion(isFalse));
+      expect(
+        repository.lanReleasedTokens.where((t) => t == 'token1'),
+        hasLength(1),
+      );
+      expect(repository.lanStopCount, 1);
+      expect(service.status, CastStatus.idle);
+    });
+
+    test('switching from LAN back to loopback stops the exit and casts direct',
+        () async {
+      final service = build();
+      await connect(service, device: _lanDevice());
+      expect(service.lanMode, isTrue);
+
+      nextClient = null;
+      await connect(service, device: _tvDevice());
+
+      expect(repository.lanStopCount, 1);
+      expect(service.lanMode, isFalse);
+      expect(
+        activeClient!.calls.lastWhere((c) => c.startsWith('setUri')),
+        'setUri:http://127.0.0.1:9/local.mp4#第1集',
+      );
+    });
+
+    test('dispose revokes the grant and stops the LAN exit', () async {
+      final service = build();
+      await connect(service, device: _lanDevice());
+
+      service.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(repository.lanReleasedTokens, ['token1']);
+      expect(repository.lanStopCount, 1);
     });
   });
 }

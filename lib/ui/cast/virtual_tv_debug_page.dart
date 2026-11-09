@@ -4,8 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../cast/cast_protocol.dart';
+import '../../cast/cast_lan_exit.dart';
 import '../../cast/virtual_receiver_host.dart';
+import '../../core_bridge.dart';
 import '../../local_store.dart';
+import '../app_scope.dart';
 import '../settings/settings_rows.dart';
 import '../widgets/group_card.dart';
 
@@ -75,6 +78,12 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
   bool _busy = false;
   String? _error;
 
+  // LAN media exit self-check state (Go token-gated 0.0.0.0 listener).
+  AppRepository? _repository;
+  bool _lanBusy = false;
+  CastLanEndpoint? _lanEndpoint;
+  String? _lanError;
+
   @override
   void initState() {
     super.initState();
@@ -85,6 +94,18 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
   @override
   void dispose() {
     _sub?.cancel();
+    // A self-check start is owned by this page: never leave the 0.0.0.0
+    // listener behind after leaving diagnostics. An exit owned by an active
+    // cast session is not reflected here (no status query FFI), so this only
+    // revokes what this page started.
+    if (_lanEndpoint != null) {
+      final repository = _repository;
+      // Invoke immediately (not deferred to the event queue) so teardown is
+      // guaranteed to start even when dispose runs during widget replacement.
+      unawaited(
+        Future.sync(() => repository?.castLanStop()).catchError((_) {}),
+      );
+    }
     // 保活按开关状态决定：开启时离开页面接收器继续运行（供投屏），关闭时
     // 接收器已在 _setEnabled(false) 中停止，这里不重复 stop。
     super.dispose();
@@ -183,8 +204,55 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
     _ => '待机',
   };
 
+  Future<void> _startLanExit() async {
+    final repository = _repository;
+    if (repository == null || _lanBusy || _lanEndpoint != null) return;
+    setState(() {
+      _lanBusy = true;
+      _lanError = null;
+    });
+    try {
+      final endpoint = await repository.castLanStart();
+      if (mounted) setState(() => _lanEndpoint = endpoint);
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () =>
+              _lanError = error is AppFailure ? error.message : '$error',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _lanBusy = false);
+    }
+  }
+
+  Future<void> _stopLanExit() async {
+    final repository = _repository;
+    if (repository == null || _lanBusy || _lanEndpoint == null) return;
+    setState(() => _lanBusy = true);
+    try {
+      await repository.castLanStop();
+      if (mounted) {
+        setState(() {
+          _lanEndpoint = null;
+          _lanError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () =>
+              _lanError = error is AppFailure ? error.message : '$error',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _lanBusy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    _repository = AppScope.of(context).repository;
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
@@ -208,6 +276,8 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
         _surface(context),
         const SizedBox(height: 12),
         _statusCard(context),
+        const SizedBox(height: 12),
+        _lanExitCard(context),
       ],
     );
   }
@@ -276,6 +346,56 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
         SettingsTile(
           title: '当前媒体',
           subtitle: _status.mediaUrl ?? '暂无投屏内容',
+        ),
+      ],
+    );
+  }
+
+  Widget _lanExitCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final running = _lanEndpoint != null;
+    final statusLabel = _lanBusy
+        ? '切换中…'
+        : running
+        ? '运行中'
+        : '未运行';
+    return SettingsCard(
+      children: [
+        SettingsTile(
+          title: '局域网投屏出口（自检）',
+          subtitle: '令牌门禁的 0.0.0.0 媒体反代，默认关闭；投屏真实电视时由投屏流程自动启停，此处仅供同 WiFi 连通性自检',
+        ),
+        SettingsTile(title: '运行状态', value: statusLabel),
+        if (running)
+          SettingsTile(title: '电视回连地址', value: _lanEndpoint!.url),
+        if (_lanError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Text(
+              _lanError!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            spacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed:
+                    (_lanBusy || running) ? null : _startLanExit,
+                child: const Text('启动出口'),
+              ),
+              FilledButton.tonal(
+                onPressed:
+                    (_lanBusy || !running) ? null : _stopLanExit,
+                child: const Text('停止出口'),
+              ),
+            ],
+          ),
         ),
       ],
     );

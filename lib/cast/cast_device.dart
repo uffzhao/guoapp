@@ -49,6 +49,15 @@ class CastDevice {
 
   bool get isMediaRenderer => deviceType == mediaRendererDeviceType;
 
+  /// Whether the renderer runs on the phone itself (loopback virtual TV) and
+  /// can consume the Go proxy URL directly. A LAN renderer instead needs the
+  /// token-gated media exit because loopback addresses are not reachable from
+  /// another device.
+  bool get isLoopback {
+    final host = baseUrl.host;
+    return host == '127.0.0.1' || host == 'localhost' || host == '::1';
+  }
+
   @override
   bool operator ==(Object other) =>
       other is CastDevice &&

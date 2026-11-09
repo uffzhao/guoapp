@@ -205,9 +205,12 @@
 - **Blocked By**: Apple Developer 账号审批（非自主可完成）；Info.plist 已占位 `NSBonjourServices=(_ssdp._udp)` 与 `NSLocalNetworkUsageDescription`。
 - **内容**: entitlement 下发后开启 Dart 多播发现（`enableLinkLocalMulticast`，Round 10 已留开关），真机验证本地网络隐私弹窗与 SSDP 多播收发。
 
-### [ ] Task 10c: 局域网出口的 Dart/Swift 接线
-- **Depends On**: Task 10a（FFI 已就绪）、Task 10b
-- **内容**: CastService 增加局域网模式：连接真实电视前 `castLanStart` + 对 cast-owned 明文 plan 调 `castLanOpen` 取 `http://<手机 LAN IP>:<port>/cast/<token>/media.mp4` 作为 SetAVTransportURI；断连/切集 `castLanRelease`，退出投屏 `castLanStop`；调试页暴露出口状态与端口。
+### [x] Task 10c: 局域网出口的 Dart 接线（Round 14 完成，真机端到端留 Task 10d）
+- **Depends On**: Task 10a（FFI 已就绪）、Task 10b（仅真机端到端验证依赖；接线与单测可先交付）
+- `core_bridge.dart`：`AppRepository` 增 4 个带默认实现的方法（`castLanStart`/`castLanOpen` 默认抛「当前环境不支持局域网投屏」，`castLanStop`/`castLanRelease` 默认 no-op）；`NativeRepository` 经 `_call` 接 FFI action `castLanStart`/`castLanStop`/`castLanOpen(targetUrl)`/`castLanRelease(castToken)`；新载荷类型在 `cast_lan_exit.dart`（`CastLanEndpoint`/`CastLanGrant`，含 fromJson）。
+- `cast_service.dart`：`CastDevice.isLoopback` 区分 loopback/真实电视；LAN 设备连接时先 `castLanStart`（成功即注册 `_lanMode/_lanEndpoint`，保证 pending 连接被中断也能回收出口），对 cast-owned 明文 plan `castLanOpen` 取 grant，以 `grant.url` 作 SetAVTransportURI；切集对新集 open 新 grant、setUri/play 成功后才 release 旧 grant，失败释放新 grant 并保留当前投屏；断连/dispose release owned grant 后 `castLanStop`；各失败路径经 `castResolveErrorMessage` 给中文提示。loopback 路径行为不变（直连 plan.url，不起出口）。
+- 调试页新增「局域网投屏出口（自检）」卡：显示运行状态/电视回连地址/错误，启动/停止按钮互斥；自检启动仅页面保活，离开页面立即 best-effort stop（`Future.sync` 同步发起，不依赖事件队列泵动）。
+- 测试：新增 `cast_lan_exit_test.dart` 3 例、`cast_device_test.dart` 2 例，`cast_service_test.dart` 加 `lan exit casting` 11 例，调试页测试加 4 例（tall surface 视口解决懒加载）；全量 331 例通过，5 个改动/新增 Dart 文件 lcov 零未覆盖行，`flutter analyze` 0 issue，`go test -race` ok（本轮无 Go/Swift 改动）。
 
 ### [ ] Task 10d: 真机 DLNA 电视端到端联调（TR-10.2）
 - **Blocked By**: 真实智能电视硬件 + Task 10b/10c
