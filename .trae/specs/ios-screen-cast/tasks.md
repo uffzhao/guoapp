@@ -185,7 +185,7 @@
 
 ---
 
-## [ ] Task 10: （后续，非本轮验收）真实局域网与多协议硬化
+## [/] Task 10: （后续）真实局域网与多协议硬化
 - **Priority**: low
 - **Depends On**: Task 9
 - **Description**:
@@ -194,7 +194,30 @@
 - **Test Requirements**:
   - `programmatic` TR-10.1: 局域网出口仅在投屏会话有效期内可经 token 访问，无 token/越权返回 403
   - `human-judgment` TR-10.2: 真实电视可发现、播放与受控（在具备硬件的后续会话评估）
-- **Notes**: 明确为后续工作，本轮不得提前开放局域网明文出口。
+- **Notes**: 明确为后续工作，按依赖拆为下列子任务逐项推进。
+
+### [x] Task 10a: Go 令牌门禁局域网媒体出口（TR-10.1，Round 13 完成）
+- 新增 `native/core/cast_lan_exit.go`（纯增量，不动 `mp4_cenc.go`/`app_stream.go`）：`castLanExit` 默认关闭，显式 `castLanStart` 才绑 `0.0.0.0:0`；每个授权发放独立 24 字节随机 hex cast token，反代到登记的精确 loopback 明文媒体 URL；无 token/令牌无效/路径不符一律 403，非 GET/HEAD 405，上游故障 502；恒定时间令牌比较；HLS（.m3u8）拒绝；stop 幂等关监听并撤销全部授权、可重启。
+- FFI（`app_runtime.go` 仅增量）：`nativeInput` 加 `targetUrl`/`castToken`；engine 加 `castLan` 字段与 4 个 action：`castLanStart`/`castLanStop`/`castLanOpen`/`castLanRelease`；无任何现存调用方时运行时零局域网端口暴露。
+- 测试 `cast_lan_exit_test.go` 13 例（含 FFI JSON 信封全链路、并发 -race、监听/RNG 故障接缝），新文件函数覆盖 100%；宿主沙箱不能自连局域网 IP（实测 EOF），测试经 `castLanInterfaceAddrs` 接缝固定 loopback 通告地址，真实电视回连留 TR-10.2。
+
+### [ ] Task 10b: Multicast Networking entitlement 申请与配置
+- **Blocked By**: Apple Developer 账号审批（非自主可完成）；Info.plist 已占位 `NSBonjourServices=(_ssdp._udp)` 与 `NSLocalNetworkUsageDescription`。
+- **内容**: entitlement 下发后开启 Dart 多播发现（`enableLinkLocalMulticast`，Round 10 已留开关），真机验证本地网络隐私弹窗与 SSDP 多播收发。
+
+### [ ] Task 10c: 局域网出口的 Dart/Swift 接线
+- **Depends On**: Task 10a（FFI 已就绪）、Task 10b
+- **内容**: CastService 增加局域网模式：连接真实电视前 `castLanStart` + 对 cast-owned 明文 plan 调 `castLanOpen` 取 `http://<手机 LAN IP>:<port>/cast/<token>/media.mp4` 作为 SetAVTransportURI；断连/切集 `castLanRelease`，退出投屏 `castLanStop`；调试页暴露出口状态与端口。
+
+### [ ] Task 10d: 真机 DLNA 电视端到端联调（TR-10.2）
+- **Blocked By**: 真实智能电视硬件 + Task 10b/10c
+- **内容**: 同 WiFi 下发现、连接、出画有声、Seek/播放暂停/下一集/音量、断开全链路；电视端 Range/206 拉流验证。
+
+### [ ] Task 10e: BDLE（乐播）/AirPlay 协议评估
+- **内容**: 调研智能电视覆盖率与接入成本，决定是否在 DLNA 之外新增协议族（对应 spec Open Question）。
+
+### [ ] Task 10f: Android 发送端入口
+- **内容**: 去掉 `castEntrySupported` 的 iOS 门控或补 Android 等价实现；Android 无本机虚拟接收器，仅在具备真实电视/另一台接收设备时联调。
 
 ---
 

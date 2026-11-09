@@ -202,3 +202,19 @@
 - Files changed: lib/cast/cast_error_mapper.dart（新）、lib/cast/cast_service.dart、test/cast/cast_error_mapper_test.dart（新）、test/cast/cast_service_test.dart、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,progress}.md。
 - 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
 - Next steps：spec 内 Task 1–9 + Issue 3 全部关闭；仅剩 Task 10（0.0.0.0+token 局域网出口、Multicast entitlement、真机 DLNA 电视联调、BDLE/AirPlay 评估、Android 入口），依赖真实电视硬件与 entitlement 审批，需在具备条件的后续会话启动；另有 CENC spec Issue 2（mdat_read:canceled 误记 decrypt_failed）与本 Issue 同属取消语义分类族，可在后续专项会话合并处理。
+
+## Round 13
+
+- 启动 Task 10（真实局域网硬化）唯一可自主交付的程序化子项 Task 10a：Go 令牌门禁局域网媒体出口（TR-10.1），纯 TDD（先 13 例 RED，含编译期 undefined 与两次竞态/环境修复后 GREEN），零 Dart/Swift/CENC 改动、零新依赖。
+- 新增 native/core/cast_lan_exit.go（函数覆盖 100%）：
+  - castLanExit 默认关闭，仅 castLanStart 显式启动才绑 0.0.0.0:0（与 loopback nativeStreamServer 完全隔离，不动 mp4_cenc.go/app_stream.go）；start/stop 幂等，stop 关监听并撤销全部授权、可重启。
+  - openGrant：校验 http/https 目标、拒绝 .m3u8（分片 URL 被改写为 loopback，电视不可回源），发放独立 24 字节随机 hex cast token；授权与精确目标 URL 一一绑定，持令牌也无法越权其他会话；lookup 用 crypto/subtle 恒定时间比较。
+  - serve：仅 GET/HEAD（其他 405），路径 /cast/<token>/...，无 token/无效令牌/结构不符一律 403；httputil.ReverseProxy 反代到登记目标，Range/If-Range 透传（实测 206 与上游 Range 一致），上游不可达 → 502。
+  - engine 包装 + FFI（app_runtime.go 仅增量）：nativeInput 加 targetUrl/castToken，nativeEngine 加 castLan 字段，4 个 action castLanStart/castLanStop/castLanOpen/castLanRelease；无现存调用方，运行时零局域网端口暴露；castLanAdvertiseHost 选首个非 loopback IPv4、无则回退 127.0.0.1。
+- 测试 cast_lan_exit_test.go 13 例：403 门禁（无/伪/结构错误令牌）、授权 GET 200 + Range 206 + HEAD、授权隔离与释放失效、POST 405、启停/重启生命周期、目标校验与令牌唯一性、502、8 路并发 -race、网卡选择接缝、FFI JSON 信封全链路（含未启动 open 报错、空闲 release/stop no-op、重复 start 同端口、stop 后端口拒绝连接）、监听失败/RNG 失败/启动失败不留残出口。
+- 过程修复：① Serve goroutine 改捕获局部 server 变量，杜绝 stop 置空字段后的 nil 解引用；② openGrant 收敛为单临界区，消除 stop 与 listener.Addr 的竞态窗口；③ 宿主沙箱禁止自连局域网 IP（192.168.x.x 实测 EOF），FFI 测试经 castLanInterfaceAddrs 接缝固定 loopback 通告地址，0.0.0.0 绑定仍真实生效，真实电视回连留 TR-10.2 真机验证。
+- 质量门全绿：gofmt 无输出、go vet 干净、go test -race -count=1 ./... ok core 40.1s（与基线 40.4s 同档，零回归）、新文件 15 个函数全部 100% 覆盖；flutter analyze 0 issue；flutter test 311/311（与 Round 12 基线一致，无 Dart 改动）。
+- 文档：tasks.md 把 Task 10 拆为 10a[x]/10b[! entitlement 审批]/10c[ ] Dart-Swift 接线/10d[! 真机电视]/10e[ ] BDLE-AirPlay 评估/10f[ ] Android 入口，主任务标 [/]；AGENTS.md 投屏章新增「局域网投屏出口」安全契约与测试接缝说明，并把旧的 0.0.0.0 全面禁令改写为「仅允许该默认关闭组件」。
+- Files changed: native/core/cast_lan_exit.go（新）、native/core/cast_lan_exit_test.go（新）、native/core/app_runtime.go（仅增量字段/分支）、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,progress}.md。
+- 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
+- Next steps：10b 阻塞于 Apple Multicast entitlement 审批、10d 阻塞于真实电视硬件，均非自主可解；具备条件后先做 10c（CastService 局域网模式调 4 个 FFI action，会话有效期开放/断连 release/退出 stop），再做 10d 真机 TR-10.2；10e/10f 按需排期。
