@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:duanju_app/cast/cast_device.dart';
 import 'package:duanju_app/cast/cast_discovery.dart';
 import 'package:duanju_app/cast/cast_dlna_client.dart';
+import 'package:duanju_app/cast/cast_error_mapper.dart';
 import 'package:duanju_app/cast/cast_service.dart';
 import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/models.dart';
@@ -142,6 +143,7 @@ class _CastRepository extends FakeRepository {
   final List<String> releases = <String>[];
   final List<int> resolveIndices = <int>[];
   Object? resolveFailure;
+  Object? resolveError;
   Completer<void>? resolveGate;
   bool resolveFallback = false;
   int plans = 0;
@@ -155,6 +157,7 @@ class _CastRepository extends FakeRepository {
     resolveIndices.add(episode.number);
     final gate = resolveGate;
     if (gate != null) await gate.future;
+    if (resolveError != null) throw resolveError!;
     if (resolveFailure != null) throw AppFailure('$resolveFailure');
     plans++;
     return PlaybackPlan(
@@ -491,6 +494,91 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(repository.releases, contains('cast-session-1'));
       expect(service.status, CastStatus.idle);
+    });
+  });
+
+  group('cast resolve error normalisation', () {
+    test('connect maps a canceled resolve to the Chinese network message',
+        () async {
+      repository.resolveError = AppFailure('context canceled');
+      final service = build();
+
+      final connected = await connect(
+        service,
+        withPlan: plan(decryptionKey: 'aabbccdd'),
+      );
+
+      expect(connected, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.errorMessage, castNetworkInterruptedMessage);
+      expect(service.errorMessage, isNot(contains('context')));
+      expect(clients, isEmpty);
+    });
+
+    test('connect maps a resolve timeout to the Chinese network message',
+        () async {
+      repository.resolveError = TimeoutException('resolve timed out');
+      final service = build();
+
+      final connected = await connect(
+        service,
+        withPlan: plan(decryptionKey: 'aabbccdd'),
+      );
+
+      expect(connected, isFalse);
+      expect(service.errorMessage, castNetworkInterruptedMessage);
+    });
+
+    test('connect maps an unknown raw English failure to the local fallback',
+        () async {
+      repository.resolveError = AppFailure('boom: socket reset by peer');
+      final service = build();
+
+      final connected = await connect(
+        service,
+        withPlan: plan(decryptionKey: 'aabbccdd'),
+      );
+
+      expect(connected, isFalse);
+      expect(service.errorMessage, '无法获取投屏播放地址');
+      expect(service.errorMessage, isNot(contains('boom')));
+    });
+
+    test('connect keeps a curated Chinese AppFailure message', () async {
+      repository.resolveError = AppFailure('当前用户仅支持在线观看');
+      final service = build();
+
+      final connected = await connect(
+        service,
+        withPlan: plan(decryptionKey: 'aabbccdd'),
+      );
+
+      expect(connected, isFalse);
+      expect(service.errorMessage, '当前用户仅支持在线观看');
+    });
+
+    test('next maps a deadline resolve to the Chinese network message',
+        () async {
+      final service = build();
+      await connect(service);
+      repository.resolveError = AppFailure('context deadline exceeded');
+
+      final advanced = await service.next();
+
+      expect(advanced, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.errorMessage, castNetworkInterruptedMessage);
+      expect(service.errorMessage, isNot(contains('deadline')));
+    });
+
+    test('next maps an unknown raw English failure to its local fallback',
+        () async {
+      final service = build();
+      await connect(service);
+      repository.resolveError = AppFailure('upstream 502 bad gateway');
+
+      expect(await service.next(), isFalse);
+      expect(service.errorMessage, '无法获取下一集播放地址');
     });
   });
 

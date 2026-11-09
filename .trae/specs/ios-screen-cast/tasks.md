@@ -198,8 +198,13 @@
 
 ---
 
-## [ ] Issue 3: 投屏错误条透出英文原始错误（如 `context canceled`），未做用户态映射
+## [x] Issue 3: 投屏错误条透出英文原始错误（如 `context canceled`），未做用户态映射
 - **Discovered During**: Task 9（Round 11 真机验证，00:35 截图 r11/25）
+- **Resolved In**: Round 12（纯 Dart TDD，零 Go/CENC/Swift 改动）
+- **Resolution**:
+  - 新增 `lib/cast/cast_error_mapper.dart`：纯函数 `castResolveErrorMessage(error, fallback:)` + 常量 `castNetworkInterruptedMessage='网络不佳，投屏连接中断，请重试'`。取消/超时/死线类（Go `context canceled`、`context deadline exceeded`、代理 `*_deadline`/`*_canceled`、Dart `TimeoutException`，小写子串匹配 `cancel/deadline/timeout/timed out`）归一为网络中断文案；已是中文的精选 `AppFailure` 原样透传；其余英文/未知错误回落到各调用点既有中文 fallback；原始 error 仅写 `DiaryService` 诊断日志，不再进入 UI。
+  - `cast_service.dart` 两处泄漏点（`_resolveCastable` 的 connect 路径、`_next` 的下一集路径）统一改走 mapper，fallback 分别为「无法获取投屏播放地址」「无法获取下一集播放地址」。
+  - 测试：新增 `test/cast/cast_error_mapper_test.dart` 8 例（含日志落点断言）；`cast_service_test.dart` 新增 `cast resolve error normalisation` 组 6 例（connect/next 两路径 × 取消/超时/英文未知/中文精选），新文件 lcov 10/10 = 100%，改动行全覆盖。
 - **Blocks Current Task**: No（降级窗口内偶发，不阻断 AC；连接守卫的中文提示已覆盖加密回退场景）
 - **Description**:
   - 网络降级/请求被取消时，投屏连接面板的红色错误条直接显示 Go 桥接层抛出的英文原始字符串（实测出现 `context canceled`），而非统一中文提示，与 NFR-4 的「明确错误提示」要求不符。

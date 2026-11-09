@@ -7,6 +7,7 @@ import '../models.dart';
 import 'cast_device.dart';
 import 'cast_discovery.dart';
 import 'cast_dlna_client.dart';
+import 'cast_error_mapper.dart';
 
 /// High-level cast connection state consumed by the player UI.
 enum CastStatus { idle, scanning, connecting, connected, error }
@@ -230,7 +231,10 @@ class CastService extends ChangeNotifier {
     } on Object catch (error) {
       if (!_stale(generation)) {
         _enterError(
-          error is AppFailure ? error.message : '无法获取投屏播放地址',
+          castResolveErrorMessage(
+            error,
+            fallback: '无法获取投屏播放地址',
+          ),
         );
       }
       return null;
@@ -380,7 +384,10 @@ class CastService extends ChangeNotifier {
     } on Object catch (error) {
       if (!_stale(generation)) {
         _enterError(
-          error is AppFailure ? error.message : '无法获取下一集播放地址',
+          castResolveErrorMessage(
+            error,
+            fallback: '无法获取下一集播放地址',
+          ),
         );
       }
       return false;

@@ -187,3 +187,18 @@
 - 收尾：`git restore` pbxproj/workspace（纯 CocoaPods 集成产物，118 增 1 空行删 + Pods.xcodeproj 引用），ios/Podfile.lock 保持 untracked；证据全在 gitignored build/verify/cast-ios/r11/（79-97 截图、applog_*.jsonl、watch5 脚本、syslog 切片基线）。
 - Files changed: lib/cast/cast_discovery.dart、lib/cast/cast_service.dart、ios/Runner/CastReceiver/CastAVPlayerEngine.swift、test/cast/{cast_io_transport_test,cast_service_test}.dart、.trae/specs/ios-screen-cast/{tasks,progress}.md、AGENTS.md。
 - Next steps：Issue 3 专项 TDD（取消/超时类 AppFailure 边界归一中文文案，可与 CENC spec Issue 2 取消语义族合并设计）；Task 10（真实局域网 0.0.0.0+token 出口、Multicast entitlement、真机电视）为后续非本轮范围。
+
+## Round 12
+
+- 收口 Issue 3（投屏错误条透出英文原始错误），纯 Dart TDD（红→绿逐行为），零 Go/CENC/Swift 改动、零新依赖。Task 1–9 此前已全部完成并真机验收，Task 10（真实局域网/多协议）明确为后续硬件相关工作，本轮不动。
+- 新增 lib/cast/cast_error_mapper.dart（纯函数，lcov 10/10 = 100%）：
+  - 常量 castNetworkInterruptedMessage='网络不佳，投屏连接中断，请重试'；castResolveErrorMessage(error, fallback:) 做边界归一。
+  - 分类规则：error 为 TimeoutException 或小写消息含 cancel/deadline/timeout/timed out（覆盖 Go context canceled、context deadline exceeded、代理 head_read:deadline、upstream_deadline、mdat_read:canceled）→ 网络中断文案；含 CJK 统一表意文字（codeUnits 0x4E00–0x9FFF 判定，源码保持纯 ASCII）的精选 AppFailure 原样透传（保留权限类业务提示）；其余英文/未知错误 → 调用点中文 fallback。
+  - 原始 error 经 DiaryService.add 只进诊断日志（'[投屏] 播放地址获取失败：<raw> → <mapped>'），UI 永不接触英文串。
+- cast_service.dart 两处泄漏点统一改走 mapper：_resolveCastable（connect 加密回退重解路径，fallback「无法获取投屏播放地址」）与 _next（下一集路径，fallback「无法获取下一集播放地址」）；其余 _enterError 调用点本就是中文常量，无需改动。
+- 测试：新增 test/cast/cast_error_mapper_test.dart 8 例（取消/大小写/死线/超时/中文透传/英文 fallback/非 AppFailure/日志落点不含原始串）；test/cast/cast_service_test.dart 新增 cast resolve error normalisation 组 6 例（connect 与 next 两路径 × canceled/TimeoutException/英文未知/中文精选/deadline），_CastRepository 加 resolveError 直接抛任意对象的 seam（保留旧 resolveFailure 行为）。先见 5 例 RED（实际泄漏 'context canceled' 等），接 mapper 后全绿。
+- 质量门全绿：flutter analyze = No issues found；flutter test --dart-define=DISABLE_REMOTE_IMAGES=true --coverage = 311/311（297 基线 +8 mapper +6 service）；新文件 100% 覆盖，本次改动行全覆盖；cast_service.dart 仅余 3 行未覆盖（L171/176/180，Round 10 既有的 cast-owned plan 陈旧 release 防御分支，非本轮 diff）；cd native && go test -race -count=1 ./... = ok core 41.0s。
+- AGENTS.md 投屏章节新增「投屏错误文案边界」约定：新增 resolve 调用点必须走 mapper，禁止再直接透传 AppFailure.message。
+- Files changed: lib/cast/cast_error_mapper.dart（新）、lib/cast/cast_service.dart、test/cast/cast_error_mapper_test.dart（新）、test/cast/cast_service_test.dart、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,progress}.md。
+- 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
+- Next steps：spec 内 Task 1–9 + Issue 3 全部关闭；仅剩 Task 10（0.0.0.0+token 局域网出口、Multicast entitlement、真机 DLNA 电视联调、BDLE/AirPlay 评估、Android 入口），依赖真实电视硬件与 entitlement 审批，需在具备条件的后续会话启动；另有 CENC spec Issue 2（mdat_read:canceled 误记 decrypt_failed）与本 Issue 同属取消语义分类族，可在后续专项会话合并处理。
