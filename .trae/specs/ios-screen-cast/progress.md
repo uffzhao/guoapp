@@ -162,3 +162,28 @@
 - Files changed: lib/local_store.dart、lib/ui/settings/settings_sections.dart、lib/ui/cast/virtual_tv_debug_page.dart（新）；test/local_store_test.dart、test/ui/cast/virtual_tv_debug_page_test.dart（新）、test/ui/settings/settings_diagnostics_cast_test.dart（新）；.trae/specs/ios-screen-cast/{tasks,progress}.md。
 - 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
 - Next steps: Task 9（iPhone 真机端到端联调与取证：诊断页开虚拟电视 → 播放集 → TV 入口发现/连接 → 出画有声、播放/暂停/前后拖 seek、下一集、音量、断开；跑 AC-1~AC-8/AC-10 与三条质量门 + 未投屏本地播放冒烟）。Task 10（真实局域网/多协议）明确非本轮。
+
+## Round 10
+
+- Task 9 真机验证推进中发现三处缺陷，按 TDD 修复（红→绿逐行为），零 Go/CENC 改动、零新依赖；本轮结束时代码未提交，随 Round 11 一并落账。
+- Fix 1（lib/cast/cast_discovery.dart）：iOS 无 Multicast entitlement 时多播发送的异步 `EADDRNOTAVAIL` 会在同一 socket 上饿死后续 read 事件，连带 loopback 应答收不到。改为 `enableLinkLocalMulticast ?? !Platform.isIOS`（iOS 默认关多播），非 iOS 多播走 `_sendMulticastIsolated()` 一次性 anyIPv4 socket（100ms 延时、失败全吞、finally 必关），主 socket 只发/收 loopback 单播。
+- Fix 2（lib/cast/cast_service.dart）：借入的本机 `PlaybackPlan` 若 `decryptionKey` 非空（Go 代理回退加密透传，仅 libmpv 可播），AVPlayer 无法解码。`connect()` 改为经新抽出的 `_resolveCastable(...)` 重解一个 cast-owned 明文 plan（失败给中文错误条「当前集暂不支持投屏…」）；`_next()` 加同构守卫（「下一集暂不支持投屏…」）；cast-owned 会话入 `_ownedSessions`，stale/异常/断连均 release，防 Go 会话池（上限 8）泄漏。
+- Fix 3（ios/Runner/CastReceiver/CastAVPlayerEngine.swift）：新增 `wantsToPlay` 意图位；item 瞬态 `.failed`（play intent 在途）保持 TRANSITIONING 而非楔死 STOPPED，后续 `.readyToPlay` 重新 `player.play()`；pause/stop/teardown/切 item 复位意图位。
+- 测试：test/cast/cast_io_transport_test.dart +58（loopback 不收多播影响、iOS 默认关多播、单播照常接收）；test/cast/cast_service_test.dart +119（「encrypted session cast guard」5 例 + 下一集加密守卫 1 例，含断连迟到 plan 的 release 断言），均为行为测试。
+- 过程中加过的 TEMP 真机诊断（castdiag 日志、调试镜像按钮）在收尾时全部从提交路径剔除，保留的 castdiag 为接收器既有 Notice 级日志；三条质量门与 Swift typecheck、macOS harness 全绿。
+- 新增 Issue 3（tasks.md）：降级窗口中 `_resolveCastable` catch 直接透传 `AppFailure.message`，错误条偶显英文 `context canceled`，未做中文归一；不阻断 AC，留专项 TDD 会话。
+- Next steps：Round 11 完成 Task 9 全 AC 真机取证（重点 AC-6 下一集 happy path）并提交本批修复。
+
+## Round 11
+
+- Task 9（iPhone 真机端到端联调与验收取证）完成，AC-1～AC-10 全部有证据收口；本会话零生产代码改动，仅取证 + 文档 + 提交 Round 10 的三处修复。
+- 网络窗口时序（UTC，本地 +8）：00:46 起上游 body 投递降级，ready 窗口间歇出现（17:34:55 / 17:45:40 / 17:46:06 / 17:46:59 / 18:04:40 / 18:06:25）；用 app.log JSONL 侧信道轮询 `cenc_decrypt_ready` 捕捉窗口，18:16:10 ready 后 30 秒内完成 ep99 投屏连接。降级期本地 libmpv 回退路径始终清晰可播（带弹幕），证明环境问题非代码缺陷。
+- AC-6 happy path（此前唯一未竟项）实证：02:16:45 ep99 `av load`（573f1e78…/5a662373….mp4）→ ready dur=135.60s tracks=[vide,soun]；面板确认第99集后点「下一集」→ 02:18:07 新 URL `av load`（7d2f8c10…/bfaada30….mp4，Go 侧 18:18:07 session=dd9cdcd164a0 ready 对应）→ ready dur=129.17s、`av tick pos=0.00` 重新推进、面板标题翻第100集、末集下一集按钮禁用；旧 cast-owned 会话 release 由单测精确断言，整夜多轮投屏循环池未耗尽。
+- AC-5 双向 seek 补齐：前拖 `av seek -> 95.00`（tick 57→96.5→105，rate=1.0）、回拖 `av seek -> 22.00`；片尾自然停后用面板播放键恢复（AC-4 再验证）。
+- AC-3 新会话出画：镜像页 r11/94-95 两帧 pixel_metrics mean≈170、std≈103、chg 5.14%（出画+连续运动），播放中 badge、URL 与新 cast 会话一致。
+- AC-10 第二次干净断开：02:22:15 `av stop`（Stop SOAP 200），其后 65s+ 零 castdiag（轮询停止），TV 图标恢复常态，本机播放器确定暂停不自动续播。
+- 全程量化：SOAP 1005 笔全 200（0 非 200）、HTTP accept 1006 笔全 loopback=true（0 非 loopback）、SSDP 应答 1 次；负向审计 0 EGL_BAD / 0 Error decoding / 0 cenc_decrypt_failed（app.log 中 4 笔 failed 均为 11-06 与 11-09 13:39 历史事件）、4 笔 session_cancel 全为 idle_expired。
+- 质量门（本上下文新鲜复跑）：flutter analyze 0 issue；flutter test 297/297；go test -race ok core 40.5s；Swift typecheck（含 -F Flutter.xcframework）OK；macOS harness swift build + probe 4/4。
+- 收尾：`git restore` pbxproj/workspace（纯 CocoaPods 集成产物，118 增 1 空行删 + Pods.xcodeproj 引用），ios/Podfile.lock 保持 untracked；证据全在 gitignored build/verify/cast-ios/r11/（79-97 截图、applog_*.jsonl、watch5 脚本、syslog 切片基线）。
+- Files changed: lib/cast/cast_discovery.dart、lib/cast/cast_service.dart、ios/Runner/CastReceiver/CastAVPlayerEngine.swift、test/cast/{cast_io_transport_test,cast_service_test}.dart、.trae/specs/ios-screen-cast/{tasks,progress}.md、AGENTS.md。
+- Next steps：Issue 3 专项 TDD（取消/超时类 AppFailure 边界归一中文文案，可与 CENC spec Issue 2 取消语义族合并设计）；Task 10（真实局域网 0.0.0.0+token 出口、Multicast entitlement、真机电视）为后续非本轮范围。

@@ -157,9 +157,18 @@
 
 ---
 
-## [ ] Task 9: iPhone 真机端到端联调与验收取证
+## [x] Task 9: iPhone 真机端到端联调与验收取证
 - **Priority**: high
 - **Depends On**: Task 6, Task 7, Task 8
+- **完成证据（Round 10/11，真机 iPhone14,7 iOS 27.0.1，证据均在 gitignored `build/verify/cast-ios/`）**：
+  - AC-1/AC-2：TV 图标按连接态切换常规/高亮；picker 稳定列出「红果鉴虚拟电视」（r11/84），SSDP loopback 应答 1 次、全程 1006 笔 accept 均 `loopback=true`、0 笔非 loopback。
+  - AC-3：两次投屏会话（ep99 dur=135.60s / ep100 dur=129.17s）均 `av ready pres=(1080,1920) tracks=[vide,soun]`、tick 单调推进 rate=1.0；调试镜像页真实出画，pixel_metrics 5.14% 帧变化（r11/94-95），SOAP 1005 笔全 200、0 非 200，0 EGL_BAD/0 解码错误。
+  - AC-4：面板播放/暂停切换生效；ep100 播完停在片尾后，面板播放键可恢复（02:21 `av play`）。
+  - AC-5：前拖 `av seek -> 95.00`（tick 57→96.5→105）、回拖 `av seek -> 22.00` 均在轮询回读 2s 内吻合。
+  - AC-6（Round 11 收口）：ep99 投屏中点「下一集」→ 新 URL `av load`/`av play`/`av ready`（129.17s）、位置复位 `pos=0.00` 重新推进、面板标题翻为第100集、末集下一集按钮禁用；旧 cast-owned 会话 release 由单测精确断言且整夜多轮循环池未耗尽。
+  - AC-7：音量 41 回读一致，跨集切换保持；AC-8：接收器调试开关/端口生命周期由 TR-8 单测与 macOS harness（4/4）覆盖。
+  - AC-9：`flutter analyze` 0 issue、`flutter test` 297/297、`go test -race` ok 40.5s、Swift typecheck OK、macOS harness 4/4；未投屏本地播放冒烟正常（libmpv 回退路径清晰出画带弹幕）。
+  - AC-10：两次干净断开，末次 02:22:15 `av stop` 后 65s+ 零 castdiag（轮询停止），本机播放器确定暂停、TV 图标恢复常态；窗口内 0 cenc_decrypt_failed（4 笔历史 failed 均早于本轮）。
 - **Description**:
   - `python3 scripts/build_ios.py --core-only` 再 `python3 scripts/build_ios.py`，按 AGENTS.md 用 Team `3MF33VYS33` `flutter run --profile -d 00008110-001A40DA01D9401E --dart-define=ALL_SOURCES=false` 装机。
   - 执行 AC-1～AC-8、AC-10 全链路：诊断页开虚拟电视 → 播放当前集 → TV 按钮 → 发现并连接 → 清晰出画有声 → 播放/暂停、前拖+回拖 seek、下一集、音量、断开。
@@ -186,3 +195,22 @@
   - `programmatic` TR-10.1: 局域网出口仅在投屏会话有效期内可经 token 访问，无 token/越权返回 403
   - `human-judgment` TR-10.2: 真实电视可发现、播放与受控（在具备硬件的后续会话评估）
 - **Notes**: 明确为后续工作，本轮不得提前开放局域网明文出口。
+
+---
+
+## [ ] Issue 3: 投屏错误条透出英文原始错误（如 `context canceled`），未做用户态映射
+- **Discovered During**: Task 9（Round 11 真机验证，00:35 截图 r11/25）
+- **Blocks Current Task**: No（降级窗口内偶发，不阻断 AC；连接守卫的中文提示已覆盖加密回退场景）
+- **Description**:
+  - 网络降级/请求被取消时，投屏连接面板的红色错误条直接显示 Go 桥接层抛出的英文原始字符串（实测出现 `context canceled`），而非统一中文提示，与 NFR-4 的「明确错误提示」要求不符。
+  - 期望：任何底层异常（取消、超时、网络错误）在投屏 UI 都映射为稳定、可读的中文文案，原始 error 仅进日志。
+- **Evidence / Signals**:
+  - 真机截图 `build/verify/cast-ios/r11/25*`（gitignored）错误条文本为 `context canceled`。
+  - 泄漏点：[cast_service.dart](file:///Users/bytedance/Documents/Trae-CN/temp_20261104_01/guoapp/lib/cast/cast_service.dart) 的 `_resolveCastable` catch 分支直接透传 `AppFailure.message`（`error is AppFailure ? error.message : '无法获取投屏播放地址'`）；`connect()` 与 `next()` 的 resolve 路径共用该方法。
+- **Steps to Reproduce** (if applicable):
+  1. 真机处于上游 body 投递降级窗口（`head_read:deadline`/`upstream_deadline`）。
+  2. 播放页点 TV → 选虚拟电视连接（或连接后点「下一集」）。
+  3. resolve 期间 Go 请求被 ctx 取消，桥接返回 message 为 `context canceled` 的 AppFailure。
+  4. 面板错误条原样显示英文。
+- **Notes** (optional):
+  - 修复方向（专项 TDD 会话）：在 CastService 边界把取消/超时类 AppFailure 归一到中文文案（如「网络不佳，投屏连接中断，请重试」），并补单测覆盖 cancel/timeout/普通失败三类映射；与 CENC spec Issue 2（`mdat_read:canceled` 误记 decrypt_failed）同属「取消语义分类」族，可合并设计。
