@@ -66,7 +66,7 @@
 
 ---
 
-## [ ] Task 4: 接收器 PlatformView 内嵌 + MethodChannel + AppDelegate 注册
+## [x] Task 4: 接收器 PlatformView 内嵌 + MethodChannel + AppDelegate 注册
 - **Priority**: high
 - **Depends On**: Task 3
 - **Description**:

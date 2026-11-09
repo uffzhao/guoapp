@@ -96,5 +96,8 @@ import MediaPlayer
                 "pac": (settings["ProxyAutoConfigEnable"] as? NSNumber)?.boolValue == true])
       }
     }
+    if let castRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "CastReceiver") {
+      CastReceiverBridge.register(with: castRegistrar)
+    }
   }
 }

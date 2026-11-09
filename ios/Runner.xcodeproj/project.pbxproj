@@ -21,6 +21,8 @@
 		DCAB00000000000000000004 /* CastDLNAProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAA00000000000000000004 /* CastDLNAProtocol.swift */; };
 		DCAB00000000000000000005 /* CastMediaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAA00000000000000000005 /* CastMediaEngine.swift */; };
 		DCAB00000000000000000006 /* CastAVPlayerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAA00000000000000000006 /* CastAVPlayerEngine.swift */; };
+		DCAB00000000000000000007 /* CastTVPlatformView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAA00000000000000000007 /* CastTVPlatformView.swift */; };
+		DCAB00000000000000000008 /* CastReceiverBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAA00000000000000000008 /* CastReceiverBridge.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -69,6 +71,8 @@
 		DCAA00000000000000000004 /* CastDLNAProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CastDLNAProtocol.swift; sourceTree = "<group>"; };
 		DCAA00000000000000000005 /* CastMediaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CastMediaEngine.swift; sourceTree = "<group>"; };
 		DCAA00000000000000000006 /* CastAVPlayerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CastAVPlayerEngine.swift; sourceTree = "<group>"; };
+		DCAA00000000000000000007 /* CastTVPlatformView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CastTVPlatformView.swift; sourceTree = "<group>"; };
+		DCAA00000000000000000008 /* CastReceiverBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CastReceiverBridge.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -146,6 +150,8 @@
 				DCAA00000000000000000004 /* CastDLNAProtocol.swift */,
 				DCAA00000000000000000005 /* CastMediaEngine.swift */,
 				DCAA00000000000000000006 /* CastAVPlayerEngine.swift */,
+				DCAA00000000000000000007 /* CastTVPlatformView.swift */,
+				DCAA00000000000000000008 /* CastReceiverBridge.swift */,
 			);
 			path = CastReceiver;
 			sourceTree = "<group>";
@@ -306,6 +312,8 @@
 				DCAB00000000000000000004 /* CastDLNAProtocol.swift in Sources */,
 				DCAB00000000000000000005 /* CastMediaEngine.swift in Sources */,
 				DCAB00000000000000000006 /* CastAVPlayerEngine.swift in Sources */,
+				DCAB00000000000000000007 /* CastTVPlatformView.swift in Sources */,
+				DCAB00000000000000000008 /* CastReceiverBridge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

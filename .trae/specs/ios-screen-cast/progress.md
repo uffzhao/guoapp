@@ -71,3 +71,21 @@
 - Files changed: ios/Runner/CastReceiver/{CastDLNAProtocol,CastMediaEngine,CastAVPlayerEngine,CastSsdpResponder,CastDLNAHttpServer,CastVirtualReceiver}.swift；ios/Runner.xcodeproj/project.pbxproj（仅结构性文件引用，无签名/Team 改动）；.trae/specs/ios-screen-cast/{tasks,progress}.md。
 - 收尾：pbxproj 起始即无签名残留，本次 diff 仅 32 行文件引用并保留；ios/Podfile.lock 保持 untracked；验证脚本/产物在 gitignored build/。
 - Next steps: Task 4（PlatformView 内嵌 AVPlayerLayer 电视框 + MethodChannel/EventChannel + AppDelegate 注册，依赖 Task 3）可接续；Task 5（CastService 编排）依赖已完成的 Task 2；UI（Task 6-8）随后。
+
+## Round 5
+
+- 完成 Task 4（接收器 PlatformView 内嵌 + MethodChannel/EventChannel + AppDelegate 注册）。零第三方依赖，无 Go/CENC 改动；PlatformView 的真机 UiKitView 创建/画面人眼复核按计划留待 Task 8/9。
+- 交付文件：
+  - ios/Runner/CastReceiver/CastTVPlatformView.swift（新增）：CastTVViewFactory（FlutterPlatformViewFactory，viewType `duanju/cast-virtual-tv`）；CastTVPlatformView（FlutterPlatformView，dispose 时从 bridge 弱引用表摘除并解绑 player，无孤立 player/端口）；CastTVScreen 纯代码 AutoLayout「电视框」——圆角黑边机身、AVPlayerLayer（resizeAspect）、顶/底渐变、名称「红果鉴虚拟电视」+ 状态徽标（播放中/已暂停/已停止/加载中/待机/已关闭配色）、待机占位（tv 图标+「等待投屏连接…」，有媒体时隐藏）、进度轨+填充、位置/时长（CastRelTime HH:MM:SS）、音量 SF Symbol+数值（静音/0/低/高分档图标）。
+  - ios/Runner/CastReceiver/CastReceiverBridge.swift（新增）：进程级桥接；MethodChannel `duanju/cast-receiver`（start/stop/isRunning，start 失败回 CAST_START_FAILED）；EventChannel `duanju/cast-receiver/events`（onListen 立即推当前快照）；弱引用 NSHashTable 管理 PlatformView，start 成功把 activeEngine(AVPlayer) 的 AVPlayer 绑到各视图，stop/dispose 解绑；引擎 onStatusChange → 主线程 flush（event sink + 叠加层刷新）。
+  - ios/Runner/CastReceiver/CastVirtualReceiver.swift：新增 public `activeEngine` 只读访问器（队列同步），供 PlatformView 取 AVPlayerLayer 后端。
+  - ios/Runner/AppDelegate.swift：didInitializeImplicitFlutterEngine 末尾按现有 registrar(forPlugin:) 模式注册 CastReceiverBridge（factory + 双通道）。
+  - lib/cast/virtual_receiver_host.dart（新增）：VirtualReceiverStatus（running/state/position/duration/volume/muted/mediaUrl + isPlaying/hasMedia，fromJson 缺省归一）与 VirtualReceiverHost（start/stop/isRunning/status；通道名与 viewType 常量 castReceiverViewType 供 Task 8 UiKitView 使用；复用 EventChannel 原生 broadcast stream，不二次 asBroadcastStream——实测二次包装会吞掉 cancel 导致 onCancel 不触发）。
+  - test/cast/virtual_receiver_host_test.dart（新增 11 例）：方法调用断言、null→false、PlatformException/MissingPluginException 透传、快照全字段解码（含 PLAYING/全缺省/null mediaUrl）、错误事件、双监听复用与 cancel 下发、toString。
+- 工程接入：project.pbxproj 显式 PBXBuildFile/PBXFileReference + CastReceiver group + Sources 阶段挂入 2 个新 Swift（仅 +8 行结构引用，无签名/Team 改动）；pbxproj lint 通过、xcodebuild 正常。
+- 验证：① 八文件 `swiftc -typecheck`（iphonesimulator27.2 / arm64-apple-ios15.1-simulator，带 Flutter.xcframework simulator slice -F）零错误；② `python3 scripts/build_ios.py` 整包成功（Xcode 14.9s，Runner.app 77.6MB，IPA 产出），二进制 strings 确认 `duanju/cast-virtual-tv`、`duanju/cast-receiver`、`duanju/cast-receiver/events` 均已链入，即 AppDelegate 注册与文件 target 成员关系正确；③ macOS harness 排除 Flutter/UIKit 两文件后重新 swift build 通过（CastVirtualReceiver 改动无回归）；④ 质量门全绿：flutter analyze 0 issue、flutter test 216/216（205+11）、go test -race ok core 40.7s；⑤ 新 Dart 文件 lcov 27/27 行 = 100%。
+- TR 对照：TR-4.1 Dart 侧（start 成功/运行态/事件流）单测覆盖；UiKitView 原生创建需真机，留 Task 9。TR-4.2 dispose 摘除弱引用+解绑 player、stop 释放引擎/端口由代码保证（device 复核留 Task 9）。TR-4.3 布局美观留 Task 8/9 人眼。
+- AGENTS.md：harness 章节改为只拷协议层 6 文件（新增两文件依赖 Flutter+UIKit 不可进 macOS harness），并补充 iOS -F Flutter.xcframework simulator slice 的 typecheck 命令。
+- Files changed: ios/Runner/CastReceiver/{CastTVPlatformView,CastReceiverBridge}.swift（新）、CastVirtualReceiver.swift；ios/Runner/AppDelegate.swift；ios/Runner.xcodeproj/project.pbxproj（+8 行）；lib/cast/virtual_receiver_host.dart（新）；test/cast/virtual_receiver_host_test.dart（新）；AGENTS.md；.trae/specs/ios-screen-cast/{tasks,progress}.md。
+- 收尾：构建后把 pbxproj 还原为本任务的仅结构引用版本（剔除 pod install 集成段）、restore workspace data；ios/Podfile.lock 保持 untracked；验证产物在 gitignored build/。
+- Next steps: Task 5（CastService 编排：连接态/1s 轮询/媒体 resolve/release/play-pause-seek-next-volume，依赖已完成的 Task 2）与 Task 8（调试页+UiKitView+LocalStore 开关，依赖 Task 4）均可接续；Task 6/7 UI 依赖 Task 5。

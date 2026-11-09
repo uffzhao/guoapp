@@ -61,6 +61,14 @@ public final class CastVirtualReceiver {
         return result
     }
 
+    /// The media engine owned by a running receiver (nil while stopped).
+    /// The PlatformView uses it to attach its AVPlayerLayer.
+    public var activeEngine: CastMediaEngine? {
+        var result: CastMediaEngine?
+        queue.sync { result = engine }
+        return result
+    }
+
     // MARK: lifecycle
 
     /// Starts the receiver. Idempotent: a running receiver reports immediate
