@@ -154,6 +154,7 @@ class _CastRepository extends FakeRepository {
   String lanHost = '192.168.1.5';
   Object? lanStartError;
   Object? lanOpenError;
+  Completer<void>? lanOpenGate;
   int lanStartCount = 0;
   int lanStopCount = 0;
   final List<String> lanOpenedTargets = <String>[];
@@ -181,10 +182,13 @@ class _CastRepository extends FakeRepository {
     if (lanOpenError != null) throw lanOpenError!;
     lanOpenedTargets.add(targetUrl);
     _grants++;
-    return CastLanGrant(
+    final grant = CastLanGrant(
       url: 'http://$lanHost:$lanPort/cast/token$_grants/media.mp4',
       token: 'token$_grants',
     );
+    final gate = lanOpenGate;
+    if (gate != null) await gate.future;
+    return grant;
   }
 
   @override
@@ -242,6 +246,15 @@ CastDevice _lanDevice({String udn = 'uuid:real-tv'}) => CastDevice(
       renderingControlUrl:
           Uri.parse('http://192.168.1.20:18080/control/rendering'),
     );
+
+/// Pumps the real event loop until [condition] holds, so a test can preempt
+/// a connect/next call while it is parked on an injected Completer gate.
+Future<void> waitUntil(bool Function() condition) async {
+  await Future.doWhile(() async {
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+    return !condition();
+  });
+}
 
 void main() {
   late _IdleSsdp ssdp;
@@ -1245,6 +1258,218 @@ void main() {
 
       expect(repository.lanReleasedTokens, ['token1']);
       expect(repository.lanStopCount, 1);
+    });
+
+    // Failure and preemption cleanup: every aborted LAN connect/next must
+    // revoke the minted grant, release cast-owned Go sessions and close the
+    // 0.0.0.0 listener so the real-TV path never leaks resources.
+
+    test('uncastable encrypted plan stops the exit without minting a grant',
+        () async {
+      repository.resolveFallback = true;
+      final service = build();
+
+      final connected = await connect(
+        service,
+        device: _lanDevice(),
+        withPlan: plan(decryptionKey: 'aabbcc'),
+      );
+
+      expect(connected, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.errorMessage, '当前集暂不支持投屏，请稍后重试或换一集');
+      expect(repository.lanStartCount, 1);
+      expect(repository.lanOpenedTargets, isEmpty);
+      expect(repository.lanReleasedTokens, isEmpty);
+      expect(repository.lanStopCount, 1);
+      expect(repository.releases, contains('cast-session-1'));
+      expect(clients, isEmpty);
+    });
+
+    test('grant failure on a cast-owned re-resolve releases the plan and exit',
+        () async {
+      repository.lanOpenError = AppFailure('无法生成投屏访问凭证');
+      final service = build();
+
+      final connected = await connect(
+        service,
+        device: _lanDevice(),
+        withPlan: plan(decryptionKey: 'aabbcc'),
+      );
+
+      expect(connected, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.errorMessage, '无法生成投屏访问凭证');
+      expect(repository.releases, contains('cast-session-1'));
+      expect(repository.lanStopCount, 1);
+      expect(clients, isEmpty);
+    });
+
+    test('disconnect while a grant is pending revokes the token and the plan',
+        () async {
+      final gate = Completer<void>();
+      repository.lanOpenGate = gate;
+      final service = build();
+
+      final connected = connect(
+        service,
+        device: _lanDevice(),
+        withPlan: plan(decryptionKey: 'aabbcc'),
+      );
+      await waitUntil(() => repository.lanOpenedTargets.isNotEmpty);
+      await service.disconnect();
+      gate.complete();
+
+      await expectLater(connected, completion(isFalse));
+      expect(repository.lanReleasedTokens, contains('token1'));
+      expect(repository.releases, contains('cast-session-1'));
+      expect(repository.lanStopCount, 1);
+    });
+
+    test('disconnect while setUri is pending releases the cast-owned plan',
+        () async {
+      final pending = _FakeClient(_lanDevice());
+      final gate = Completer<void>();
+      pending.setUriGate = gate;
+      nextClient = pending;
+      final service = build();
+
+      final connected = connect(
+        service,
+        device: _lanDevice(),
+        withPlan: plan(decryptionKey: 'aabbcc'),
+      );
+      await waitUntil(
+        () => pending.calls.any((call) => call.startsWith('setUri')),
+      );
+      await service.disconnect();
+      gate.complete();
+
+      await expectLater(connected, completion(isFalse));
+      expect(repository.releases, contains('cast-session-1'));
+      expect(repository.lanReleasedTokens, contains('token1'));
+    });
+
+    test('disconnect while play is pending releases the cast-owned plan',
+        () async {
+      final pending = _FakeClient(_lanDevice());
+      final gate = Completer<void>();
+      pending.playGate = gate;
+      nextClient = pending;
+      final service = build();
+
+      final connected = connect(
+        service,
+        device: _lanDevice(),
+        withPlan: plan(decryptionKey: 'aabbcc'),
+      );
+      await waitUntil(() => pending.calls.contains('play'));
+      await service.disconnect();
+      gate.complete();
+
+      await expectLater(connected, completion(isFalse));
+      expect(repository.releases, contains('cast-session-1'));
+      expect(repository.lanReleasedTokens, contains('token1'));
+    });
+
+    test('renderer failure after re-resolve releases the cast-owned plan',
+        () async {
+      final failing = _FakeClient(_lanDevice())..failure = 'offline';
+      nextClient = failing;
+      final service = build();
+
+      final connected = await connect(
+        service,
+        device: _lanDevice(),
+        withPlan: plan(decryptionKey: 'aabbcc'),
+      );
+
+      expect(connected, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.errorMessage, '无法连接投屏设备');
+      expect(repository.releases, contains('cast-session-1'));
+      expect(repository.lanReleasedTokens, ['token1']);
+      expect(repository.lanStopCount, 1);
+      expect(failing.closed, isTrue);
+    });
+
+    test('disconnect while a next-episode grant is pending revokes new token',
+        () async {
+      final service = build();
+      await connect(service, device: _lanDevice());
+      final gate = Completer<void>();
+      repository.lanOpenGate = gate;
+
+      final switched = service.next();
+      await waitUntil(() => repository.lanOpenedTargets.length == 2);
+      await service.disconnect();
+      gate.complete();
+
+      await expectLater(switched, completion(isFalse));
+      expect(repository.lanReleasedTokens, contains('token2'));
+      expect(repository.releases, contains('cast-session-1'));
+    });
+
+    test('disconnect while next-episode setUri is pending revokes new grant',
+        () async {
+      final service = build();
+      await connect(service, device: _lanDevice());
+      final client = activeClient!;
+      final gate = Completer<void>();
+      client.setUriGate = gate;
+
+      final switched = service.next();
+      await waitUntil(
+        () => client.calls.where((call) => call.startsWith('setUri')).length ==
+            2,
+      );
+      await service.disconnect();
+      gate.complete();
+
+      await expectLater(switched, completion(isFalse));
+      expect(repository.lanReleasedTokens, contains('token2'));
+      expect(repository.releases, contains('cast-session-1'));
+    });
+
+    test('disconnect while next-episode play is pending revokes new grant',
+        () async {
+      final service = build();
+      await connect(service, device: _lanDevice());
+      final client = activeClient!;
+      final gate = Completer<void>();
+      client.playGate = gate;
+
+      final switched = service.next();
+      await waitUntil(
+        () => client.calls.where((call) => call == 'play').length == 2,
+      );
+      await service.disconnect();
+      gate.complete();
+
+      await expectLater(switched, completion(isFalse));
+      expect(repository.lanReleasedTokens, contains('token2'));
+      expect(repository.releases, contains('cast-session-1'));
+    });
+
+    test('next-episode renderer failure revokes the new grant, keeps casting',
+        () async {
+      final service = build();
+      await connect(service, device: _lanDevice());
+      final client = activeClient!;
+      client.failure = 'offline';
+      client.onFailOnly = {'setUri'};
+
+      final ok = await service.next();
+
+      expect(ok, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(service.errorMessage, '无法投放下一集');
+      expect(repository.lanReleasedTokens, contains('token2'));
+      expect(repository.lanReleasedTokens, isNot(contains('token1')));
+      expect(repository.releases, contains('cast-session-1'));
+      expect(repository.lanStopCount, 0);
+      expect(service.lanMode, isTrue);
+      expect(service.episodeIndex, 0);
     });
   });
 

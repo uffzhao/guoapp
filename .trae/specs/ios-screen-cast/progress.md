@@ -294,3 +294,15 @@
 - Files changed: lib/cast/{cast_protocol,cast_discovery,cast_service}.dart、lib/ui/cast/cast_sheets.dart、test/cast/{cast_protocol,cast_discovery,cast_service}_test.dart、test/ui/cast/cast_sheets_test.dart、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,spec,progress}.md。
 - 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked；工作树干净。
 - Next steps：10b/10d/10g 仍全部外部阻塞，但 Task 12 已把 10d 对 10b 的依赖解除——一旦有同 WiFi 真实 DLNA 电视，可在无 Multicast entitlement 情况下手动输入其描述地址，经 token 局域网出口验证 Range/206 数据面与 Seek/播放/暂停/切集/音量控制面（TR-10.2 手动路径版）；entitlement 下发后再补 SSDP 自动发现（10b），乐播商用集成（10g）维持三前置约束。
+
+## Round 20
+
+- 任务选择：Task 1–12、Issue 3、10a/10c/10e/10f/10h 已关闭；10b（Apple Multicast entitlement 审批）、10d（同 WiFi 真机电视硬件）、10g（乐播商务报价）仍全部外部阻塞，真机在手但无第二台电视，10d 端到端不可自主完成。本轮选可自主交付的质量债：Round 19 lcov 残留的 16 行未覆盖——全部是 LAN 投屏（真实电视路径 10d 将要走的路径）的失败/竞态资源清理守卫，新增并完成 Task 13「LAN 投屏失败/竞态清理路径测试补盲」。纯测试改动，零生产代码/Go/Swift 变更。
+- 覆盖缺口盘点（`flutter test --coverage` + lcov awk 审计）：`cast_service.dart` 12 行（connect 侧 L238/253/264-265/279/284/288，_next 侧 L588-589/600/608/614）+ `virtual_tv_debug_page.dart` 4 行（`_stopLanExit` catch L242-245），均为 grant 撤销/cast-owned 会话 release/0.0.0.0 出口关停分支。
+- 实现（测试先行，11 例新测试）：① `test/cast/cast_service_test.dart` 的 `_CastRepository` 增 `lanOpenGate`（Completer）接缝（记录 target 后挂起，模拟 grant in-flight），新增顶层 `waitUntil`（真实事件循环轮询调用记录的 helper）；`lan exit casting` 组补 10 例——connect 6 例：不可投屏加密 plan（resolveFallback）关停出口且不发 grant、cast-owned plan 下 castLanOpen 失败释放会话并关停、grant/setUri/play pending 中 disconnect 的令牌撤销与会话释放、渲染器 setUri 失败释放 cast-owned 会话；_next 4 例：grant/setUri/play pending 中断开撤销新 grant（token2）并释放新会话、渲染器失败时撤销新 grant 且保留当前投屏（token1 不撤销、lanStop=0、lanMode 仍 true、index 不变）。② `test/ui/cast/virtual_tv_debug_page_test.dart` 的 `_LanRepository` 增 `stopError` 接缝，补 1 例：停止出口失败 → 错误内联展示、endpoint 保留、停止按钮可重试、故障清除后再次停止回到未运行。
+- 调试结论（已写入 AGENTS.md）：gate 接缝必须在 `connect()` 成功后再安装——初版把 lanOpenGate 装在 connect 前，connect 自身的 castLanOpen 永久挂起导致 30s 超时；pending 中断开后 `_shutdownClient` 已把 `_index` 复位为 -1，断开口的断言应聚焦令牌/会话释放，不能再断言 episodeIndex。
+- 质量门全绿：flutter analyze = No issues found；flutter test --coverage = 381/381（Round 19 基线 370 +11）；lcov 核验 `lib/cast/` 与 `lib/ui/cast/` 全部 10 个文件零未覆盖行（16 行缺口闭合）；cd native && go test -race -count=1 ./... = ok core 40.8s（无 Go 改动仍新鲜复跑）。
+- 文档：tasks.md 新增 Task 13[x] 并按 TR-13.1~13.3 写完成证据；AGENTS.md 投屏章质量门条目补 Task 13 全覆盖状态与 gate 接缝测试模式。
+- Files changed: test/cast/cast_service_test.dart、test/ui/cast/virtual_tv_debug_page_test.dart、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,progress}.md（仅测试与文档；零生产代码改动）。
+- 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
+- Next steps：10b/10d/10g 仍外部阻塞。真机 iPhone（00008110-001A40DA01D9401E）在手，后续会话可选做 Task 11（断开续播）与 Task 12（手动地址，可对 127.0.0.1:18080 虚拟电视走完全部手动路径）的真机 loopback 冒烟补证；具备同 WiFi 真电视时按 Task 12 手动地址路径在无 Multicast entitlement 条件下执行 TR-10.2，本轮补齐的清理守卫测试为该路径的资源不泄漏提供单测背书。

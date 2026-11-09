@@ -297,6 +297,28 @@
 
 ---
 
+## [x] Task 13: LAN 投屏失败/竞态清理路径测试补盲（coverage 硬化到 100%，Round 20 完成）
+- **Priority**: medium
+- **Depends On**: Task 10c（LAN 出口接线已交付）
+- **动机**: Round 19 收口后 lcov 仍有 16 行未覆盖，全部集中在真实电视路径（10d）将要依赖的资源清理守卫：`cast_service.dart` 的 LAN connect/`_next` 在 resolve 失败、grant 失败、setUri/play 失败与「pending 中断开（generation 过期）」四类场景下的 grant 撤销、cast-owned 会话 release、出口关停分支（L238/253/264-265/279/284/288/588-589/600/608/614），以及调试页 `_stopLanExit` 的异常兜底（virtual_tv_debug_page.dart L242-245）。这些分支防的正是令牌/会话/0.0.0.0 监听泄漏，无测试背书风险最高。
+- **Description**:
+  - `test/cast/cast_service_test.dart`：`_CastRepository` 增 `lanOpenGate` 接缝，`lan exit casting` 组补 10 例——connect 侧：加密 plan 无法解析出明文时关停出口、cast-owned plan 下 grant 打开失败释放会话、grant pending 中断开撤销新令牌并释放会话、setUri/play pending 中断开释放 cast-owned 会话、渲染器失败时释放 cast-owned 会话；next 侧：grant/setUri/play pending 中断开的新令牌撤销与新会话释放、渲染器失败撤销新 grant 且保留当前投屏。
+  - `test/ui/cast/virtual_tv_debug_page_test.dart`：`_LanRepository` 增 `stopError` 接缝，补 1 例——停止出口失败时错误内联展示、endpoint 保留、停止按钮仍可用，不抛未捕获异常。
+  - 纯测试改动，零生产代码变更；目标两文件 lcov 零未覆盖行。
+- **Acceptance Criteria Addressed**: NFR-4（会话不泄漏/竞态受控）、NFR-6（可测性）
+- **Test Requirements**:
+  - `programmatic` TR-13.1: 16 个未覆盖行全部由新测试命中，`cast_service.dart` 与 `virtual_tv_debug_page.dart` lcov 零未覆盖
+  - `programmatic` TR-13.2: 全量 `flutter test` 绿、`flutter analyze` 0 issue、`go test -race ./...` 绿
+  - `human-judgment` TR-13.3: 新测试按业务行为命名（泄漏防护而非私有方法），失败信息可直接定位泄漏资源
+- **Notes**: 不改变任何生产行为；gate 接缝（Completer）仅存在于测试 fake。
+- **完成证据（Round 20，纯测试 TDD，零生产代码/Go/Swift 改动）**：
+  - `cast_service_test.dart`：`_CastRepository` 增 `lanOpenGate`（Completer）接缝，新增顶层 `waitUntil` 事件循环等待 helper，`lan exit casting` 组补 10 例——connect 侧 6 例（不可投屏加密 plan 关停出口且不发 grant、cast-owned plan 下 grant 打开失败释放会话并关停、grant/setUri/play pending 中断开的令牌撤销与会话释放、渲染器失败释放 cast-owned 会话），`_next` 侧 4 例（grant/setUri/play pending 中断开撤销新 grant 并释放新会话、渲染器失败撤销新 grant 且保留当前投屏：token1 不撤销、出口不停、index 不变）。
+  - `virtual_tv_debug_page_test.dart`：`_LanRepository` 增 `stopError` 接缝，补 1 例——停止出口失败时错误内联展示、endpoint 保留、停止按钮仍可重试，故障清除后再次停止回到未运行。
+  - 调试结论：grant gate 必须在 `connect()` 完成**之后**再安装，否则 connect 自身的 castLanOpen 会永久挂在 gate 上（30s 超时）；pending 中断开后 `episodeIndex` 已被 `_shutdownClient` 复位为 -1，断开口的断言应聚焦令牌/会话释放而非 index。
+  - 质量门：`flutter analyze` 0 issue；全量 `flutter test --coverage` 381/381（Round 19 基线 370 +11）；lcov 核验 `lib/cast/` 与 `lib/ui/cast/` 全部 10 个文件零未覆盖行（原 16 行缺口闭合）；`cd native && go test -race -count=1 ./...` ok 40.8s。
+
+---
+
 ## [x] Issue 3: 投屏错误条透出英文原始错误（如 `context canceled`），未做用户态映射
 - **Discovered During**: Task 9（Round 11 真机验证，00:35 截图 r11/25）
 - **Resolved In**: Round 12（纯 Dart TDD，零 Go/CENC/Swift 改动）

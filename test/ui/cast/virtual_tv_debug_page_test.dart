@@ -67,6 +67,7 @@ class _FakeHost implements VirtualReceiverHost {
 
 class _LanRepository extends FakeRepository {
   Object? startError;
+  Object? stopError;
   int starts = 0;
   int stops = 0;
 
@@ -83,6 +84,7 @@ class _LanRepository extends FakeRepository {
 
   @override
   Future<void> castLanStop() async {
+    if (stopError != null) throw stopError!;
     stops++;
   }
 }
@@ -475,6 +477,42 @@ void main() {
       expect(lan.stops, 1);
       expect(find.text('未运行'), findsOneWidget);
       expect(find.textContaining('192.168.1.5:53120'), findsNothing);
+    });
+
+    testWidgets('a stop failure keeps the endpoint and surfaces the cause',
+        (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      final lan = _LanRepository();
+
+      await tester.pumpWidget(boil(store, hostApi, repository: lan));
+      await tester.tap(find.widgetWithText(OutlinedButton, '启动出口'));
+      await tester.pumpAndSettle();
+
+      lan.stopError = AppFailure('出口停止失败');
+      await tester.tap(find.widgetWithText(FilledButton, '停止出口'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('出口停止失败'), findsOneWidget);
+      // The endpoint is retained and the action stays available for retry.
+      expect(find.text('运行中'), findsOneWidget);
+      expect(find.textContaining('192.168.1.5:53120'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, '停止出口'),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      expect(lan.stops, 0);
+
+      // Recovery: once the core call succeeds again, stopping returns to idle.
+      lan.stopError = null;
+      await tester.tap(find.widgetWithText(FilledButton, '停止出口'));
+      await tester.pumpAndSettle();
+      expect(lan.stops, 1);
+      expect(find.text('未运行'), findsOneWidget);
     });
 
     testWidgets('a start failure is reported inside the card',
