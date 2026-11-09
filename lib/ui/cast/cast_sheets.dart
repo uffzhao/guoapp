@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../cast/cast_device.dart';
+import '../../cast/cast_protocol.dart';
 import '../../cast/cast_service.dart';
 import '../../models.dart';
 import '../player/playback_sheets.dart';
@@ -172,7 +173,8 @@ class _CastDeviceSheetState extends State<_CastDeviceSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (cast.status == CastStatus.error) _errorStrip(cast.errorMessage),
+        if (cast.status == CastStatus.error)
+          _CastErrorStrip(message: cast.errorMessage),
         Expanded(
           child: devices.isNotEmpty
               ? _deviceList(devices)
@@ -181,30 +183,6 @@ class _CastDeviceSheetState extends State<_CastDeviceSheet> {
               : _emptyView(),
         ),
       ],
-    );
-  }
-
-  Widget _errorStrip(String? message) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: colors.errorContainer.withValues(alpha: .6),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.error_outline_rounded, size: 18, color: colors.error),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              message ?? '连接失败，请重试',
-              style: TextStyle(fontSize: 13, color: colors.onErrorContainer),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -295,6 +273,399 @@ class _CastDeviceSheetState extends State<_CastDeviceSheet> {
                   color: colors.onSurfaceVariant),
         );
       },
+    );
+  }
+}
+
+/// 设备列表与控制面板共用的错误提示条；可选提供一个动作按钮（如断开投屏）。
+class _CastErrorStrip extends StatelessWidget {
+  const _CastErrorStrip({required this.message, this.actionLabel, this.onAction});
+
+  final String? message;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.only(left: 12, top: 4, bottom: 4),
+      decoration: BoxDecoration(
+        color: colors.errorContainer.withValues(alpha: .6),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline_rounded, size: 18, color: colors.error),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message ?? '连接失败，请重试',
+              style: TextStyle(fontSize: 13, color: colors.onErrorContainer),
+            ),
+          ),
+          if (actionLabel != null)
+            TextButton(
+              onPressed: onAction,
+              style: TextButton.styleFrom(
+                foregroundColor: colors.onErrorContainer,
+              ),
+              child: Text(actionLabel!),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 已投屏时打开控制面板：设备信息、播放/暂停、Seek、下一集、音量与断开。
+///
+/// 下滑关闭仅收起面板（投屏继续）；点断开才结束投屏会话。
+Future<void> showCastControlSheet(
+  BuildContext context, {
+  required CastService cast,
+}) {
+  final theme = playerTheme(context);
+  final height = MediaQuery.sizeOf(context).height * .48;
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    backgroundColor: theme.colorScheme.surfaceContainerLow,
+    constraints: BoxConstraints.tightFor(height: height),
+    builder: (_) => Theme(
+      data: theme,
+      child: DefaultTextStyle.merge(
+        style: TextStyle(color: theme.colorScheme.onSurface),
+        child: _CastControlSheet(cast: cast),
+      ),
+    ),
+  );
+}
+
+class _CastControlSheet extends StatefulWidget {
+  const _CastControlSheet({required this.cast});
+
+  final CastService cast;
+
+  @override
+  State<_CastControlSheet> createState() => _CastControlSheetState();
+}
+
+class _CastControlSheetState extends State<_CastControlSheet> {
+  /// Seek 拖动中的秒值；松手后清空并下发一次 Seek。
+  double? _seekSeconds;
+
+  /// 音量拖动中的值；拖动时节流下发，松手立即对齐。
+  double? _volumeValue;
+  Timer? _volumeTimer;
+
+  bool _disconnecting = false;
+
+  @override
+  void dispose() {
+    _volumeTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _disconnect() async {
+    if (_disconnecting) return;
+    setState(() => _disconnecting = true);
+    await widget.cast.disconnect();
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  void _onVolumeChanged(double value) {
+    setState(() => _volumeValue = value);
+    _volumeTimer?.cancel();
+    _volumeTimer = Timer(const Duration(milliseconds: 120), () {
+      _volumeTimer = null;
+      unawaited(widget.cast.setVolume(value.round()));
+    });
+  }
+
+  void _commitVolume(double value) {
+    _volumeTimer?.cancel();
+    _volumeTimer = null;
+    setState(() => _volumeValue = null);
+    unawaited(widget.cast.setVolume(value.round()));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.cast,
+      builder: _buildBody,
+    );
+  }
+
+  Widget _buildBody(BuildContext context, Widget? _) {
+    final cast = widget.cast;
+    final colors = Theme.of(context).colorScheme;
+    final connected = cast.isConnected;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 2, 8, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      cast.device?.friendlyName ?? '投屏设备',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.primaryContainer.withValues(
+                              alpha: .6,
+                            ),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.cast_connected_rounded,
+                                size: 12,
+                                color: colors.primary,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '投屏中',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (cast.episodeTitle.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              cast.episodeTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: _disconnecting
+                    ? null
+                    : () => unawaited(_disconnect()),
+                icon: _disconnecting
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2.2),
+                      )
+                    : const Icon(Icons.link_off_rounded),
+                tooltip: '断开投屏',
+              ),
+            ],
+          ),
+        ),
+        if (cast.status == CastStatus.error)
+          _CastErrorStrip(
+            message: cast.errorMessage,
+            actionLabel: '断开投屏',
+            onAction: _disconnecting ? null : () => unawaited(_disconnect()),
+          ),
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _seekRow(connected),
+                const SizedBox(height: 4),
+                _transportRow(colors, connected),
+                const SizedBox(height: 4),
+                _volumeRow(colors, connected),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _seekRow(bool connected) {
+    final cast = widget.cast;
+    final duration = cast.duration;
+    final seekable =
+        connected && duration != null && duration.inSeconds > 0;
+    final max = seekable ? duration.inSeconds.toDouble() : 1.0;
+    final seconds = (_seekSeconds ?? cast.position.inSeconds.toDouble())
+        .clamp(0.0, max)
+        .toDouble();
+    return Row(
+      children: [
+        SizedBox(
+          width: 56,
+          child: Text(
+            seekable ? formatRelTime(seconds) : '--:--',
+            style: const TextStyle(
+              fontSize: 12,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: _seekSeconds != null ? 6 : 3,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              thumbShape: RoundSliderThumbShape(
+                enabledThumbRadius: _seekSeconds != null ? 8 : 6,
+              ),
+              overlayShape: SliderComponentShape.noOverlay,
+            ),
+            child: Slider(
+              value: seconds,
+              max: max,
+              onChanged: seekable
+                  ? (value) => setState(() => _seekSeconds = value)
+                  : null,
+              semanticFormatterCallback: (value) =>
+                  formatRelTime(value),
+              onChangeEnd: seekable
+                  ? (value) {
+                      setState(() => _seekSeconds = null);
+                      unawaited(
+                        cast.seek(Duration(seconds: value.round())),
+                      );
+                    }
+                  : null,
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 56,
+          child: Text(
+            seekable ? formatRelTime(max) : '--:--',
+            textAlign: TextAlign.right,
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _transportRow(ColorScheme colors, bool connected) {
+    final cast = widget.cast;
+    final playing = cast.isPlaying;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        IconButton.filled(
+          onPressed: !connected
+              ? null
+              : () => unawaited(playing ? cast.pause() : cast.play()),
+          iconSize: 38,
+          icon: Icon(playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+          tooltip: playing ? '暂停' : '播放',
+          style: IconButton.styleFrom(
+            fixedSize: const Size.square(64),
+          ),
+        ),
+        const SizedBox(width: 28),
+        IconButton(
+          onPressed: connected && cast.hasNext ? () => unawaited(cast.next())
+              : null,
+          iconSize: 34,
+          color: colors.onSurface,
+          icon: const Icon(Icons.skip_next_rounded),
+          tooltip: '下一集',
+          style: IconButton.styleFrom(
+            fixedSize: const Size.square(56),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _volumeRow(ColorScheme colors, bool connected) {
+    final cast = widget.cast;
+    final value = (_volumeValue ?? cast.volume.toDouble())
+        .clamp(0.0, 100.0)
+        .toDouble();
+    final muted = value == 0;
+    return Row(
+      children: [
+        Icon(
+          muted ? Icons.volume_off_rounded : Icons.volume_down_rounded,
+          size: 22,
+          color: colors.onSurfaceVariant,
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+              overlayShape: SliderComponentShape.noOverlay,
+            ),
+            child: Slider(
+              value: value,
+              max: 100,
+              onChanged: connected ? _onVolumeChanged : null,
+              onChangeEnd: connected ? _commitVolume : null,
+            ),
+          ),
+        ),
+        Icon(
+          Icons.volume_up_rounded,
+          size: 22,
+          color: colors.onSurfaceVariant,
+        ),
+        const SizedBox(width: 8),
+        SizedBox(
+          width: 34,
+          child: Text(
+            '${value.round()}',
+            textAlign: TextAlign.right,
+            style: TextStyle(
+              fontSize: 12,
+              color: colors.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

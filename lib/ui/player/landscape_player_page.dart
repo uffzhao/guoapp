@@ -368,19 +368,25 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     final plan = session.currentPlan;
     if (plan == null) return Future<void>.value();
     _hideTimer?.cancel();
-    return showCastDeviceSheet(
-      context,
-      cast: widget.cast,
-      media: CastMedia(
-        plan: plan,
-        drama: session.detail.drama,
-        episodes: session.detail.episodes,
-        index: session.index,
-      ),
-    ).then((connected) {
-      // 连接成功后暂停本机但保留会话，手机转为遥控器。
-      if (connected == true) session.pauseForCasting();
-    }).whenComplete(() {
+    final cast = widget.cast;
+    // 已投屏时 TV 按钮是遥控器入口：打开控制面板（投屏继续，本机保持暂停）。
+    final Future<void> sheet =
+        (cast.isConnected || cast.status == CastStatus.connecting)
+        ? showCastControlSheet(context, cast: cast)
+        : showCastDeviceSheet(
+            context,
+            cast: cast,
+            media: CastMedia(
+              plan: plan,
+              drama: session.detail.drama,
+              episodes: session.detail.episodes,
+              index: session.index,
+            ),
+          ).then((connected) {
+            // 连接成功后暂停本机但保留会话，手机转为遥控器。
+            if (connected == true) session.pauseForCasting();
+          });
+    return sheet.whenComplete(() {
       if (mounted) _scheduleHide();
     });
   }

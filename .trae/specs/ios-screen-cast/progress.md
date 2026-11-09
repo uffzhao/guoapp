@@ -124,3 +124,23 @@
 - Files changed: lib/ui/cast/cast_sheets.dart（新）、lib/playback_session.dart、lib/ui/player/{playback_page,portrait_player_page,landscape_player_page}.dart；test/ui/cast/cast_sheets_test.dart（新）、test/playback_session_test.dart；.trae/specs/ios-screen-cast/{tasks,progress}.md。
 - 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
 - Next steps: Task 7（投屏控制面板：设备名/断开、播放暂停、Seek 滑杆、下一集、音量、轮询回显；TR-7.1/7.2 widget 测试），依赖 Task 5/6 均已满足；其后 Task 8 诊断页虚拟电视开关，Task 9 真机端到端（含 TR-6.3 人工复核）。
+
+## Round 8
+
+- 完成 Task 7（投屏控制面板：播放/暂停、Seek、下一集、音量、状态回显与断开），纯 Dart/UI 层，零 Go/CENC 改动、零新依赖。
+- 交付 lib/ui/cast/cast_sheets.dart 新增（+163 行，lcov 286/286 = 100%）：
+  - `showCastControlSheet`：复用 playerTheme/底部弹窗风格（高 .48、drag handle），下滑只收起面板（投屏继续），断开按钮才结束会话。
+  - 头部：设备名 + 「投屏中」徽标 + 当前集标题 + 断开按钮（Stop 进行中转 CircularProgressIndicator 并防重复点按）。
+  - Seek 行：拖动本地态不连发，松手发一次 seek(Duration)；位置/时长 `formatRelTime` HH:MM:SS（tabularFigures），无时长时禁用并显示 --:--。
+  - 播放/暂停：IconButton.filled，图标/tooltip 随轮询 isPlaying 切换，按当前态发 play/pause；「下一集」IconButton 按 hasNext 禁用。
+  - 音量行：0–100 滑杆，拖动中 120ms 节流 trailing 下发、松手立即对齐 CastService.setVolume（乐观更新 + 1s 回读）；静音/低/高分档图标与数值。
+  - 错误态：复用抽出的共享 `_CastErrorStrip`（设备列表同时改用该组件），展示 errorMessage + 「断开投屏」动作，控制控件随 connected 置灰。
+  - 控制区包 Expanded+SingleChildScrollView，错误条出现/小屏高度下不溢出。
+- 接线：竖/横屏播放页 `_openCast` 在 cast.isConnected/connecting 时直接开控制面板，否则走设备列表；横屏保持取消/恢复自动隐藏定时器；连接成功仍 pauseForCasting（断开后本机默认保持暂停，沿 spec Open Question 既定策略）。
+- 测试 test/ui/cast/cast_control_sheet_test.dart（新，10 例）：头部设备名/徽标/集标题/初始 00:00:12/00:03:00/音量 42；暂停→轮询转 paused→播放按钮→play；Seek 点击松手下发且乐观位置与 SOAP 目标一致；下一集 setUri cast-2.mp4#第2集 + play + 集标题更新；末集下一集禁用；音量拖动 120ms 节流命中 + 松手终值立即提交；0 音量静音图标；轮询刷新位置 30s/音量 18/按钮态翻转；断开 Stop in-flight 显示进度、完成后 idle 且弹窗关闭；连续轮询失败（maxPollFailures=1）错误条 + 控件禁用 + 错误态断开动作。
+- 测试工程经验：底部弹窗单次 pump() 后仍处于进场动画位（控件被变换到屏外，hit test 失败且无报错语义），交互前必须 pump(400ms) 完成进场；find.byTooltip 命中的是 RawTooltip 而非 IconButton，取 onPressed 需 find.widgetWithIcon(IconButton, …)；tap 后立刻 pump 的守卫冲突需直接 await tester.tap，不能 unawaited。
+- TR 对照：TR-7.1/7.2 由 widget 单测满足（控件绑定、play/pause/seek/next/setVolume、轮询刷新、禁用态）；TR-7.3（信息层级、单手可控、风格统一）为人工项，留 Task 9 真机复核。
+- 质量门全绿：flutter analyze = No issues found；flutter test --dart-define=DISABLE_REMOTE_IMAGES=true --coverage = 269/269（259+10）；cast_sheets.dart 286/286 = 100%；cd native && go test -race -count=1 ./... = ok core 40.7s（本轮无 Go 改动）。
+- Files changed: lib/ui/cast/cast_sheets.dart、lib/ui/player/{portrait_player_page,landscape_player_page}.dart；test/ui/cast/cast_control_sheet_test.dart（新）；.trae/specs/ios-screen-cast/{tasks,progress}.md。
+- 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
+- Next steps: Task 8（设置→诊断「投屏虚拟电视（调试）」入口 + LocalStore castVirtualReceiver 开关持久化 + virtual_tv_debug_page.dart 内嵌 UiKitView 平台视图，离开页面释放，依赖 Task 4 已满足）；其后 Task 9 真机端到端联调取证（含 TR-6.3/TR-7.3 人工视觉复核）。

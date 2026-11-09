@@ -120,7 +120,7 @@
 
 ---
 
-## [ ] Task 7: 投屏控制面板（播放/暂停/Seek/下一集/音量 + 状态回显）
+## [x] Task 7: 投屏控制面板（播放/暂停/Seek/下一集/音量 + 状态回显）
 - **Priority**: high
 - **Depends On**: Task 5, Task 6
 - **Description**:
