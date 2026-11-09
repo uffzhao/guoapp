@@ -141,7 +141,7 @@
 
 ---
 
-## [ ] Task 8: 设置→诊断 调试入口 + 虚拟电视内嵌页 + 开关持久化
+## [x] Task 8: 设置→诊断 调试入口 + 虚拟电视内嵌页 + 开关持久化
 - **Priority**: medium
 - **Depends On**: Task 4
 - **Description**:

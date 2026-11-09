@@ -144,3 +144,21 @@
 - Files changed: lib/ui/cast/cast_sheets.dart、lib/ui/player/{portrait_player_page,landscape_player_page}.dart；test/ui/cast/cast_control_sheet_test.dart（新）；.trae/specs/ios-screen-cast/{tasks,progress}.md。
 - 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
 - Next steps: Task 8（设置→诊断「投屏虚拟电视（调试）」入口 + LocalStore castVirtualReceiver 开关持久化 + virtual_tv_debug_page.dart 内嵌 UiKitView 平台视图，离开页面释放，依赖 Task 4 已满足）；其后 Task 9 真机端到端联调取证（含 TR-6.3/TR-7.3 人工视觉复核）。
+
+## Round 9
+
+- 完成 Task 8（设置→诊断「投屏虚拟电视（调试）」入口 + 内嵌虚拟电视页 + 开关持久化），纯 Dart/UI 层，零 Go/CENC 改动、零新依赖。
+- LocalStore：新增 `castVirtualReceiver` bool getter（默认 false）/`setCastVirtualReceiver`（走 `_queue` 持久化并 `_notify`）；test/local_store_test.dart 新增 2 例（默认关闭；置位持久化+通知+重启存活）。
+- 新增 lib/ui/cast/virtual_tv_debug_page.dart（lcov 132/132 = 100%）：
+  - 顶部 SwitchTile 启停接收器（展示 loopback SSDP 127.0.0.1:19001 / HTTP 127.0.0.1:18080）；开关即保活意图——开启后离开页面接收器仍后台运行供 TV 入口投屏，关闭即 stop 并释放端口；dispose 只取消状态订阅、不重复 stop。
+  - 16:9 黑色画面：运行中挂载 `UiKitView(viewType: duanju/cast-virtual-tv)`（经 VirtualTvViewBuilder seam 可在 widget 测试替换），关闭态显示「虚拟电视未开启」引导。
+  - 状态卡：运行状态（切换中/运行中/已停止）、播放状态（播放中/已暂停/已停止/加载中/待机）、进度 position/duration 的 HH:MM:SS、音量（静音/数值）、当前媒体 URL。
+  - 冷启动对齐 `_reconcile`：持久化开关为 on 但原生未运行则幂等拉起；已运行则等首个状态快照再挂视图，不重复 start。
+  - 错误处理：start 返回 false（接收器未就绪）、PlatformException、非平台异常、状态流 onError（平台/非平台两分支）均落顶部错误条；进行中 `_busy` 屏蔽连点；启动失败回写 flag=false。
+- 设置入口：settings_sections.dart `_diagnostics()` 在「播放调试日记」卡内新增 iOS-only「投屏虚拟电视（调试）」SettingsTile（经 castEntrySupported 门控，复用 defaultTargetPlatform），open(...) 进 VirtualTvDebugPage。
+- 测试：test/ui/cast/virtual_tv_debug_page_test.dart（新，16 例，用 implements VirtualReceiverHost 的 _FakeHost 广播态/错误，host 包 AppScope）；test/ui/settings/settings_diagnostics_cast_test.dart（新，2 例：iOS 显示并点击 open 出 VirtualTvDebugPage；Android 隐藏且日记项仍在）。断言打开的子页类型时只构造不挂载，避免触碰 iOS 通道。
+- 排障：错误条原置于高 16:9 画面+状态卡之后，启动失败时在屏外懒加载导致测试找不到「启动失败」；移到 ListView 顶部后始终构建。另消除 4 条 lint（seam 字段改 public final + ?? 操作符）。
+- 质量门全绿：flutter analyze = No issues found；flutter test --dart-define=DISABLE_REMOTE_IMAGES=true --coverage = 289/289（269+20：16 debug 页 +2 LocalStore +2 设置入口）；virtual_tv_debug_page.dart 132/132 = 100%，新增 LocalStore/getter-setter 与设置 tile 行均覆盖（local_store/settings_sections 其余未覆行为历史既有，非本轮新增）；cd native && go test -race -count=1 ./... = ok core 40.4s（本轮无 Go 改动）。
+- Files changed: lib/local_store.dart、lib/ui/settings/settings_sections.dart、lib/ui/cast/virtual_tv_debug_page.dart（新）；test/local_store_test.dart、test/ui/cast/virtual_tv_debug_page_test.dart（新）、test/ui/settings/settings_diagnostics_cast_test.dart（新）；.trae/specs/ios-screen-cast/{tasks,progress}.md。
+- 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
+- Next steps: Task 9（iPhone 真机端到端联调与取证：诊断页开虚拟电视 → 播放集 → TV 入口发现/连接 → 出画有声、播放/暂停/前后拖 seek、下一集、音量、断开；跑 AC-1~AC-8/AC-10 与三条质量门 + 未投屏本地播放冒烟）。Task 10（真实局域网/多协议）明确非本轮。

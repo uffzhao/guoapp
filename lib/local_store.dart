@@ -388,6 +388,8 @@ class LocalStore extends ChangeNotifier {
       ThemeColor.byName(_settings['themeColor']) ?? ThemeColor.orange;
   bool get sideBarExpanded => preferences.getBool('sideBarExpanded') ?? true;
   bool get playerWide => preferences.getBool('playerWide') ?? false;
+  bool get castVirtualReceiver =>
+      preferences.getBool('castVirtualReceiver') ?? false;
   double get playerVolume => preferences.getDouble('playerVolume') ?? 100;
   ({double left, double top, double extent})? get miniWindow {
     final values = preferences
@@ -519,6 +521,10 @@ class LocalStore extends ChangeNotifier {
   });
   Future<void> setPlayerWide(bool value) => _queue(() async {
     await preferences.setBool('playerWide', value);
+    _notify();
+  });
+  Future<void> setCastVirtualReceiver(bool value) => _queue(() async {
+    await preferences.setBool('castVirtualReceiver', value);
     _notify();
   });
   Future<void> setPlayerVolume(double value) =>
