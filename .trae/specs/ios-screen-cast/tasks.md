@@ -383,7 +383,7 @@
   - `human-judgment` TR-15.5: 真机真电视发现留 Task 19
 - **Notes**: 不改动 Go 出口组件；数据面（castLanStart/Open）已在 10a/10c/13 备妥。
 
-## [/] Task 16: CastAVPlayerEngine 主线程状态机硬化与晚绑定回归（问题 2 核心修复，无外部阻塞，建议首个实施）
+## [x] Task 16: CastAVPlayerEngine 主线程状态机硬化与晚绑定回归（问题 2 核心修复，无外部阻塞，建议首个实施，Round 22 完成）
 - **Priority**: high
 - **Depends On**: 无（可与 Task 14 并行，建议 R21 第一轮即做）
 - **Description**:
@@ -397,6 +397,13 @@
   - `programmatic` TR-16.3: Dart 现有 381 测试零回归；Swift 改动不影响接收器协议层既有测试
   - `human-judgment` TR-16.4: 真机复现用户原路径（先投屏出声→再进调试页），画面实时、徽标「播放中」，留 Task 19a 取证
 - **Notes**: 根因以运行时取证为准（spec AC-14 已要求不静态臆断）；若真机证据指向其他主因（如 Dart `_running` 事件时序），按证据调整修复点但测试目标不变。
+- **完成证据（Round 22，纯 Swift + 宿主 XCTest，零 Dart/Go 生产改动）**：
+  - 架构：新增 `CastPlaybackStateMachine.swift`——无 AVFoundation 依赖、无线程的纯值类型决策核（intent/observation 枚举在引擎边缘映射），`wantsToPlay` 与全部 transport 决策收敛为**主线程独占**；新增 Flutter/UIKit 无关的 `CastReceiverViewRegistry.swift`（类约束泛型 + `NSHashTable.weakObjects`）承载晚绑定/弱引用语义，可在 macOS 直接 XCTest。
+  - 引擎重构：`CastAVPlayerEngine` 四类 KVO 闭包（item.status/duration/timeControlStatus/rate）全部只做载荷映射后 `DispatchQueue.main.async` 回主线程，彻底消除后台队列对 `wantsToPlay` 的数据竞争与非主线程 `player.play()`；`publish` 加 `dispatchPrecondition(.onQueue(.main))` 守卫，快照经 NSLock 发布供任意线程读；readyToPlay 重断言改由状态机返回 action 驱动。
+  - 晚绑定：`CastReceiverBridge` 的弱表/绑定/刷新全部委托 registry；`CastTVPlatformView` 实现 `CastPlayerSurface`；`CastTVScreen.setPlayer` 在 bounds 非零时立即同步 `playerLayer.frame`（晚挂载黑帧硬化，零 bounds 仍由 layoutSubviews 兜底）。
+  - 测试基建（随仓库提交）：`ios/CastReceiverHostTests/` SwiftPM 包（Package.swift + 两个 XCTest 文件，Sources/.build gitignored）+ `scripts/run_cast_receiver_host_tests.sh`（每次从 `ios/Runner/CastReceiver` 拷 8 个 Flutter-free 生产文件后 `swift test`）。**23/23 通过**：状态机 17 例（ready 早于 Play 不楔死、Play 早于 ready 的重断言、failed 闪烁保持 TRANSITIONING、暂停/停止对迟到 KVO 的粘性、位置/时长/音量边界、换集重置、teardown）+ 注册表 6 例（晚绑定首帧即活 player+PLAYING、remove 解绑、弱表 dispose 无残留、rebindAll/flush 广播、detachAll）。
+  - 回归：旧 gitignored harness 重新拷贝 8 文件 `swift build` 成功，`flutter test build/verify/cast-receiver-macos/probe_test.dart` 4/4（真实 Dart 发送端打真实 Swift 协议栈）；iOS 模拟器 `swiftc -typecheck`（含 Flutter 依赖的 Bridge/PlatformView 全 10 文件）OK；`flutter analyze` 0 issue；`flutter test` 381/381（零 Dart 生产改动）；`go test -race` ok 40.7s。pbxproj 仅 8 行纯增量文件引用（DCAA/DCAB …09/10），无签名/工作区改动。
+  - TR-16.4 真机人眼复核（先投屏出声→再进调试页看画面与「播放中」徽标）随 Task 19a 取证。
 
 ## [ ] Task 17: 播放健康自检卡、一键画面重绑与控制面板直达入口
 - **Priority**: high

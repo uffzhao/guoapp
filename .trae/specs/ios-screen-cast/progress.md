@@ -318,3 +318,18 @@
 - 关键决策：物理多播启用三条件全真门控（iOS 平台判定 + entitlement 生效 + 本地网络 granted），缺一律回退 loopback-only（R10 socket 饥饿教训）；entitlement 审批是唯一外部阻塞，代码与测试先行交付；问题 2 修复以运行时取证确认为准，Task 17 的健康自检同时作为取证工具；19b 未满足条件前保持 [ ] 不推测关闭。
 - Files changed: 仅 `.trae/specs/ios-screen-cast/{spec,tasks,progress}.md`；零源码/Go/Swift/工程文件改动；工作树仍只有 untracked ios/Podfile.lock。
 - Next steps：实施轮建议先做 Task 16（无外部阻塞、直接修问题 2），并行可启 Task 14；用户侧需确认 Apple Developer 门户 Multicast capability 申请人与审批排期；真机 19a 验收随时可在在手 iPhone 上执行。
+
+## Round 22（Implementation，Task 16：问题 2 核心修复，纯 Swift + 宿主 XCTest）
+
+- 任务选择：R21 规划轮已落 Task 14~19。按 tasks.md「建议首个实施、无外部阻塞」选 **Task 16（CastAVPlayerEngine 主线程状态机硬化与晚绑定回归）**，直接修用户问题 2（投屏后有声、再进虚拟电视显示已停止/无画面）。问题 1 的 Task 14/15 留后续轮次；真机取证 19a 依赖本轮代码。
+- 根因（静态确认+测试固化）：`CastAVPlayerEngine` 的 item.status/duration/timeControlStatus/rate 四类 KVO 闭包由 AVFoundation 私有队列回调，旧代码在闭包内直接读写 `wantsToPlay` 并跨线程调 `player.play()`，与主线程 load/play 块存在数据竞争；readyToPlay 早于 Play 意图可见时，transitioning 被改写为 STOPPED 且后续无新 KVO 可恢复，形成「声音在播、徽标已停止」楔死。
+- 实现（RED→GREEN，先写 23 例失败的宿主测试再补生产代码）：
+  - 新增 `ios/Runner/CastReceiver/CastPlaybackStateMachine.swift`：无 AVFoundation/无线程的纯值类型决策核，引擎边缘把 AVPlayer 枚举映射为 `CastItemStatus`/`CastTimeControlStatus`；`wantsToPlay` 主线程独占；ready 早于 Play→STOPPED 静息且后续 intentPlay 立即恢复 PLAYING；Play 早于 ready→ready 时返回 reassert action 引擎补 `player.play()`；failed 闪烁在有 Play 意图时保持 TRANSITIONING；显式 Pause/Stop 对迟到 KVO 粘性不被复活。
+  - 重构 `CastAVPlayerEngine.swift`：KVO 闭包只映射载荷并 `DispatchQueue.main.async` 回主线程；`publish(_:)` 加 `dispatchPrecondition(.onQueue(.main))`，快照经 NSLock 发布；移除引擎内 `wantsToPlay`，全部决策走状态机；公共协议 `CastMediaEngine` 与方法签名零变化。
+  - 新增 `CastReceiverViewRegistry.swift`（Flutter/UIKit 无关，仅 Foundation+AVFoundation）：类约束泛型 `CastReceiverViewRegistry<Surface: AnyObject & CastPlayerSurface>`（Swift 6 下 NSHashTable.weakObjects 不接受协议存在体，编译实证），弱表持有 surface，add 即绑当前活 player 并首帧推送当前 snapshot（晚绑定），rebindAll/detachAll/flush/surfaceCount。
+  - `CastReceiverBridge.swift` 删除自有弱表与 attach/detach 逻辑，全部委托 registry；`CastTVPlatformView` 实现 `CastPlayerSurface`；`CastTVScreen.setPlayer` 在 videoContainer bounds 非零时立即同步 playerLayer.frame（晚挂载黑帧硬化），零 bounds 仍由 layoutSubviews 兜底。
+- 测试基建（随 git 提交，区别于既有 gitignored harness）：新增 `ios/CastReceiverHostTests/` SwiftPM 包（Package.swift + 2 个 XCTest 文件 23 例；Sources/.build/.swiftpm 本地 gitignore）+ `scripts/run_cast_receiver_host_tests.sh`（每次从 `ios/Runner/CastReceiver` 拷 8 个 Flutter-free 生产文件后 `swift test`）。状态机 17 例覆盖全部竞态时序与字段边界，注册表 6 例覆盖晚绑定首帧、remove 解绑、弱表 dispose 无残留、rebind/flush 广播、detachAll。
+- 质量门全绿：`scripts/run_cast_receiver_host_tests.sh` = 23/23；旧 gitignored harness 拷新 8 文件 `swift build` 成功且 `flutter test build/verify/cast-receiver-macos/probe_test.dart` 4/4；iOS 模拟器 `swiftc -typecheck`（全 10 个 CastReceiver 文件含 Flutter 依赖两文件）OK；`flutter analyze` 0 issue；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 381/381（零 Dart 生产改动）；`cd native && go test -race -count=1 ./...` ok 40.7s。
+- 工程：pbxproj 仅 8 行纯增量（DCAA/DCAB …09/10 两文件四处登记），无签名/工作区改动；`ios/Podfile.lock` 保持 untracked；CastReceiverHostTests/Sources 与 .build 经包内 .gitignore 排除。
+- Files changed: ios/Runner/CastReceiver/{CastPlaybackStateMachine,CastReceiverViewRegistry}.swift（新）、{CastAVPlayerEngine,CastReceiverBridge,CastTVPlatformView}.swift（改）、ios/CastReceiverHostTests/（新测试包）、scripts/run_cast_receiver_host_tests.sh（新）、ios/Runner.xcodeproj/project.pbxproj、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,progress}.md。
+- Next steps：TR-16.4 真机人眼复核并入 Task 19a（先投屏出声→离开→再进调试页，预期画面实时+徽标「播放中」+位置推进）；下一轮可启 Task 14（Multicast entitlement 工程化+权限通道，问题 1 的无阻塞代码部分）或 Task 17（健康自检卡/一键重绑/面板直达，依赖本轮 registry 的 rebindAll）。
