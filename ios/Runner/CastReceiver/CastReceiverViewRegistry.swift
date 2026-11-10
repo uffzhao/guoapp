@@ -22,6 +22,11 @@ import AVFoundation
 public protocol CastPlayerSurface: AnyObject {
     func castAttach(player: AVPlayer?)
     func castApply(running: Bool, snapshot: CastMediaSnapshot)
+
+    /// Diagnostic snapshot of the surface's render layer, used by the
+    /// playback-health channel. Implementations report whether the player
+    /// layer has produced a frame and the backing layer size.
+    func castLayerHealth() -> (ready: Bool, width: Double, height: Double)
 }
 
 public final class CastReceiverViewRegistry<Surface: AnyObject & CastPlayerSurface> {
@@ -81,5 +86,27 @@ public final class CastReceiverViewRegistry<Surface: AnyObject & CastPlayerSurfa
         for surface in surfaces.allObjects {
             surface.castApply(running: running, snapshot: snapshot)
         }
+    }
+
+    /// Aggregated render-layer health across all surviving surfaces, used by
+    /// the playback-health channel. Returns the view count, the number of
+    /// surfaces whose player layer reports `isReadyForDisplay`, and the
+    /// backing layer size of the first surface (zero when none).
+    public func layerHealthSummary()
+        -> (viewCount: Int, readyCount: Int, width: Double, height: Double)
+    {
+        let all = surfaces.allObjects
+        var ready = 0
+        var width: Double = 0
+        var height: Double = 0
+        for surface in all {
+            let h = surface.castLayerHealth()
+            if h.ready { ready += 1 }
+            if width == 0 && height == 0 {
+                width = h.width
+                height = h.height
+            }
+        }
+        return (all.count, ready, width, height)
     }
 }

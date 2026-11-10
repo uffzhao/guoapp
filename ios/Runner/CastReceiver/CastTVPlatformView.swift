@@ -57,6 +57,10 @@ extension CastTVPlatformView: CastPlayerSurface {
     func castApply(running: Bool, snapshot: CastMediaSnapshot) {
         screen.update(running: running, snapshot: snapshot)
     }
+
+    func castLayerHealth() -> (ready: Bool, width: Double, height: Double) {
+        screen.layerHealth()
+    }
 }
 
 /// The "television": dark bezel, video surface, idle placeholder and the
@@ -233,6 +237,13 @@ final class CastTVScreen: UIView {
             playerLayer.frame = videoContainer.bounds
         }
         setNeedsLayout()
+    }
+
+    /// Render-layer diagnostic for the playback-health channel.
+    func layerHealth() -> (ready: Bool, width: Double, height: Double) {
+        (playerLayer.isReadyForDisplay,
+         Double(playerLayer.bounds.width),
+         Double(playerLayer.bounds.height))
     }
 
     func update(running: Bool, snapshot: CastMediaSnapshot) {

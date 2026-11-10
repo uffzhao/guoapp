@@ -23,13 +23,32 @@ class _FakeHost implements VirtualReceiverHost {
     this.startError,
     this.startGate,
     this.startResult = true,
+    this.playbackHealthError,
   });
 
   bool running;
   final Object? startError;
   final Completer<bool>? startGate;
   final bool startResult;
+  /// Seam: tests can override the health snapshot returned by playbackHealth.
+  CastPlaybackHealth playbackHealthResult = const CastPlaybackHealth(
+    running: true,
+    engineMounted: true,
+    hasCurrentItem: true,
+    itemStatus: 'readyToPlay',
+    timeControlStatus: 'playing',
+    viewCount: 1,
+    readyForDisplayCount: 1,
+    layerWidth: 100,
+    layerHeight: 56,
+    position: 12,
+    duration: 120,
+  );
+  final Object? playbackHealthError;
+  Object? rebindError;
   final calls = <String>[];
+  int playbackCalls = 0;
+  int rebindCalls = 0;
   var streamCanceled = false;
   late final StreamController<VirtualReceiverStatus> controller =
       StreamController<VirtualReceiverStatus>.broadcast(
@@ -58,6 +77,21 @@ class _FakeHost implements VirtualReceiverHost {
   Future<bool> isRunning() async {
     calls.add('isRunning');
     return running;
+  }
+
+  @override
+  Future<CastPlaybackHealth> playbackHealth() async {
+    playbackCalls++;
+    final error = playbackHealthError;
+    if (error != null) throw error;
+    return playbackHealthResult;
+  }
+
+  @override
+  Future<void> rebindViews() async {
+    rebindCalls++;
+    final error = rebindError;
+    if (error != null) throw error;
   }
 
   void emit(VirtualReceiverStatus status) => controller.add(status);
@@ -132,6 +166,16 @@ void main() {
       );
 
   setUp(() => hostApi = _FakeHost());
+
+  // The health and LAN cards sit below the 16:9 surface and status card; give
+  // the lazy ListView a tall viewport so every child is built without
+  // scrolling.
+  void useTallSurface(WidgetTester tester) {
+    tester.view.physicalSize = const Size(1170, 2200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+  }
 
   group('disabled idle state', () {
     testWidgets('shows switch, loopback ports, idle hint and no platform view',
@@ -412,15 +456,6 @@ void main() {
   });
 
   group('lan exit self-check card', () {
-    // The card sits below the 16:9 surface and status card; give the lazy
-    // ListView a tall viewport so every child is built without scrolling.
-    void useTallSurface(WidgetTester tester) {
-      tester.view.physicalSize = const Size(1170, 2200);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-    }
-
     testWidgets('shows the idle exit with only the start action enabled',
         (tester) async {
       useTallSurface(tester);
@@ -553,6 +588,214 @@ void main() {
       await tester.pump();
 
       expect(lan.stops, 1);
+    });
+  });
+
+  group('playback health self-check card', () {
+    testWidgets('shows an empty hint before the first refresh', (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+
+      await tester.pumpWidget(boil(store, hostApi));
+
+      expect(find.text('播放自检'), findsOneWidget);
+      expect(find.text('尚未采集，点右上角刷新'), findsOneWidget);
+    });
+
+    testWidgets('refresh collects the seven health signals', (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      hostApi.running = true;
+
+      await tester.pumpWidget(boil(store, hostApi));
+      await tester.tap(find.byTooltip('刷新自检'));
+      await tester.pumpAndSettle();
+
+      expect(hostApi.playbackCalls, 1);
+      expect(find.text('运行中'), findsWidgets);
+      expect(find.text('已挂载'), findsOneWidget);
+      expect(find.text('已加载'), findsOneWidget);
+      expect(find.text('就绪'), findsOneWidget);
+      expect(find.text('播放中'), findsWidgets);
+      expect(find.text('已出帧'), findsOneWidget);
+      expect(find.text('100 × 56'), findsOneWidget);
+    });
+
+    testWidgets('rebind rebinds the views and refreshes health', (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      hostApi.running = true;
+
+      await tester.pumpWidget(boil(store, hostApi));
+      // The receiver running state arrives over the status stream; emit a
+      // running snapshot so the rebind button (gated on _running) is enabled.
+      hostApi.emit(_status(running: true));
+      await tester.pump();
+      await tester.tap(find.byTooltip('刷新自检'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '重新绑定画面'));
+      await tester.pumpAndSettle();
+
+      expect(hostApi.rebindCalls, 1);
+      expect(hostApi.playbackCalls, 2);
+    });
+
+    testWidgets('rebind button is disabled while the receiver is off',
+        (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+
+      await tester.pumpWidget(boil(store, hostApi));
+      await tester.tap(find.byTooltip('刷新自检'));
+      await tester.pumpAndSettle();
+
+      final button =
+          tester.widget<FilledButton>(find.widgetWithText(FilledButton, '重新绑定画面'));
+      expect(button.onPressed, isNull);
+      expect(hostApi.rebindCalls, 0);
+    });
+
+    testWidgets('a health-channel failure is surfaced inside the card',
+        (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      final failing = _FakeHost(
+        running: true,
+        playbackHealthError:
+            PlatformException(code: 'HEALTH_FAILED', message: '引擎未响应'),
+      );
+
+      await tester.pumpWidget(boil(store, failing));
+      await tester.tap(find.byTooltip('刷新自检'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('引擎未响应'), findsOneWidget);
+    });
+
+    testWidgets('a non-platform health error is stringified inside the card',
+        (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      final failing = _FakeHost(
+        running: true,
+        playbackHealthError: StateError('通道断线'),
+      );
+
+      await tester.pumpWidget(boil(store, failing));
+      await tester.tap(find.byTooltip('刷新自检'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('通道断线'), findsOneWidget);
+    });
+
+    testWidgets('a rebind platform error is surfaced and does not refresh',
+        (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      hostApi.running = true;
+      hostApi.rebindError =
+          PlatformException(code: 'REBIND_FAILED', message: '重绑失败');
+
+      await tester.pumpWidget(boil(store, hostApi));
+      hostApi.emit(_status(running: true));
+      await tester.pump();
+      await tester.tap(find.byTooltip('刷新自检'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '重新绑定画面'));
+      await tester.pumpAndSettle();
+
+      expect(hostApi.rebindCalls, 1);
+      expect(hostApi.playbackCalls, 1);
+      expect(find.textContaining('重绑失败'), findsOneWidget);
+    });
+
+    testWidgets('a rebind generic error is surfaced and does not refresh',
+        (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      hostApi.running = true;
+      hostApi.rebindError = StateError('视图已销毁');
+
+      await tester.pumpWidget(boil(store, hostApi));
+      hostApi.emit(_status(running: true));
+      await tester.pump();
+      await tester.tap(find.byTooltip('刷新自检'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '重新绑定画面'));
+      await tester.pumpAndSettle();
+
+      expect(hostApi.rebindCalls, 1);
+      expect(hostApi.playbackCalls, 1);
+      expect(find.textContaining('视图已销毁'), findsOneWidget);
+    });
+
+    testWidgets('renders failed and unknown item status labels',
+        (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      hostApi.running = true;
+      hostApi.playbackHealthResult = const CastPlaybackHealth(
+        running: true,
+        engineMounted: true,
+        hasCurrentItem: true,
+        itemStatus: 'failed',
+        timeControlStatus: 'paused',
+        viewCount: 1,
+        readyForDisplayCount: 0,
+        layerWidth: 0,
+        layerHeight: 0,
+        position: 0,
+        duration: 0,
+      );
+
+      await tester.pumpWidget(boil(store, hostApi));
+      await tester.tap(find.byTooltip('刷新自检'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('失败'), findsOneWidget);
+
+      hostApi.playbackHealthResult = const CastPlaybackHealth(
+        running: true,
+        engineMounted: true,
+        hasCurrentItem: true,
+        itemStatus: 'unknown',
+        timeControlStatus: 'paused',
+        viewCount: 1,
+        readyForDisplayCount: 0,
+        layerWidth: 0,
+        layerHeight: 0,
+        position: 0,
+        duration: 0,
+      );
+      await tester.tap(find.byTooltip('刷新自检'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('未知'), findsOneWidget);
+    });
+
+    testWidgets('renders the waiting time-control label', (tester) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      hostApi.running = true;
+      hostApi.playbackHealthResult = const CastPlaybackHealth(
+        running: true,
+        engineMounted: true,
+        hasCurrentItem: true,
+        itemStatus: 'readyToPlay',
+        timeControlStatus: 'waiting',
+        viewCount: 1,
+        readyForDisplayCount: 0,
+        layerWidth: 0,
+        layerHeight: 0,
+        position: 0,
+        duration: 0,
+      );
+
+      await tester.pumpWidget(boil(store, hostApi));
+      await tester.tap(find.byTooltip('刷新自检'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('等待中'), findsOneWidget);
     });
   });
 }

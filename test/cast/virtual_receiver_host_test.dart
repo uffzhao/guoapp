@@ -95,6 +95,80 @@ void main() {
         throwsA(isA<MissingPluginException>()),
       );
     });
+
+    test('playbackHealth decodes the full engine + layer payload', () async {
+      setMethodHandler((call) {
+        expect(call.method, 'playbackHealth');
+        return <String, Object?>{
+          'running': true,
+          'engineMounted': true,
+          'hasCurrentItem': true,
+          'itemStatus': 'readyToPlay',
+          'timeControlStatus': 'playing',
+          'viewCount': 2,
+          'readyForDisplayCount': 1,
+          'layerWidth': 384,
+          'layerHeight': 216,
+          'position': 12,
+          'duration': 120,
+        };
+      });
+      final health = await VirtualReceiverHost().playbackHealth();
+
+      expect(health.running, isTrue);
+      expect(health.engineMounted, isTrue);
+      expect(health.hasCurrentItem, isTrue);
+      expect(health.itemStatus, 'readyToPlay');
+      expect(health.timeControlStatus, 'playing');
+      expect(health.viewCount, 2);
+      expect(health.readyForDisplayCount, 1);
+      expect(health.layerWidth, 384);
+      expect(health.layerHeight, 216);
+      expect(health.position, 12);
+      expect(health.duration, 120);
+      expect(health.layerReady, isTrue);
+      expect(health.hasLayerSize, isTrue);
+      expect(health.toString(), contains('readyToPlay'));
+    });
+
+    test('playbackHealth falls back to safe defaults on a partial payload',
+        () async {
+      setMethodHandler((_) => <String, Object?>{});
+      final health = await VirtualReceiverHost().playbackHealth();
+
+      expect(health.running, isFalse);
+      expect(health.engineMounted, isFalse);
+      expect(health.hasCurrentItem, isFalse);
+      expect(health.itemStatus, 'none');
+      expect(health.timeControlStatus, 'paused');
+      expect(health.viewCount, 0);
+      expect(health.readyForDisplayCount, 0);
+      expect(health.layerWidth, 0);
+      expect(health.layerHeight, 0);
+      expect(health.position, 0);
+      expect(health.duration, 0);
+      expect(health.layerReady, isFalse);
+      expect(health.hasLayerSize, isFalse);
+    });
+
+    test('playbackHealth surfaces native errors', () async {
+      setMethodHandler(
+        (_) => throw PlatformException(code: 'HEALTH_FAILED'),
+      );
+      await expectLater(
+        VirtualReceiverHost().playbackHealth(),
+        throwsA(isA<PlatformException>()),
+      );
+    });
+
+    test('rebindViews invokes the rebind channel method', () async {
+      setMethodHandler((call) {
+        expect(call.method, 'rebindViews');
+        return true;
+      });
+      await VirtualReceiverHost().rebindViews();
+      expect(calls.single.method, 'rebindViews');
+    });
   });
 
   group('status stream', () {

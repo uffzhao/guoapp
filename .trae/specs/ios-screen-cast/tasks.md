@@ -418,7 +418,7 @@
   - 回归：旧 gitignored harness 重新拷贝 8 文件 `swift build` 成功，`flutter test build/verify/cast-receiver-macos/probe_test.dart` 4/4（真实 Dart 发送端打真实 Swift 协议栈）；iOS 模拟器 `swiftc -typecheck`（含 Flutter 依赖的 Bridge/PlatformView 全 10 文件）OK；`flutter analyze` 0 issue；`flutter test` 381/381（零 Dart 生产改动）；`go test -race` ok 40.7s。pbxproj 仅 8 行纯增量文件引用（DCAA/DCAB …09/10），无签名/工作区改动。
   - TR-16.4 真机人眼复核（先投屏出声→再进调试页看画面与「播放中」徽标）随 Task 19a 取证。
 
-## [ ] Task 17: 播放健康自检卡、一键画面重绑与控制面板直达入口
+## [x] Task 17: 播放健康自检卡、一键画面重绑与控制面板直达入口
 - **Priority**: high
 - **Depends On**: Task 16
 - **Description**:
@@ -431,6 +431,12 @@
   - `programmatic` TR-17.2: widget 测试——自检卡七项渲染、重绑按钮调用记录与禁用态、异常态中文提示
   - `programmatic` TR-17.3: 面板入口导航测试：点击后推入调试页且 CastService 无 stop/disconnect/轮询取消调用；Android 门控不显示
   - `human-judgment` TR-17.4: 真机黑帧→重绑恢复出画的人工复核（Task 19a）
+- **完成证据（Round 25，Swift + Dart，零 Go 改动）**：
+  - Swift：`CastPlayerSurface` 协议增 `castLayerHealth() -> (ready, width, height)`；`CastReceiverViewRegistry.layerHealthSummary()` 聚合 viewCount/readyCount/layer 尺寸；`CastTVScreen.layerHealth()` 读 `playerLayer.isReadyForDisplay` 与 bounds；`CastReceiverBridge` 增 `playbackHealth`（engine 挂载、currentItem、item.status、timeControlStatus、rate + registry 层健康汇总）与 `rebindViews`（`registry.rebindAll()` + `flushStatus()`）handler。
+  - Dart：`CastPlaybackHealth` 模型（11 字段全 safe default、`layerReady`/`hasLayerSize` getter、`fromJson` 缺省兜底）；`VirtualReceiverHost.playbackHealth()`/`rebindViews()`；调试页「播放自检」卡（接收器/引擎挂载/媒体项/项状态/播放控制/画面层就绪/画面层尺寸七行 + 刷新 + 「重新绑定画面」按钮，运行中才可用）。`_fetchHealth()` 无 busy 守卫作为工作方法，`_refreshHealth()` 守卫后调用，`_onRebindViews()` 重绑后直接 `_fetchHealth()`（避免双重 busy 守卫吃掉刷新）。
+  - 测试：`virtual_receiver_host_test.dart` 增 4 例（playbackHealth 全字段解码、空 payload 兜底、错误透出、rebindViews 通道调用）；`virtual_tv_debug_page_test.dart` 增 9 例（空态提示、七信号渲染、重绑调用+刷新、接收器关闭时按钮禁用、Platform 异常/非 Platform 异常透出、重绑 Platform/通用异常不刷新、failed/unknown 项状态标签、waiting 播放控制标签）；`CastReceiverViewRegistryTests.swift` 的 `FakeSurface` 实现 `castLayerHealth`，33/33 宿主测试全绿。
+  - 质量门：`flutter analyze` 0 issue；全量 `flutter test` 431/431（Round 24 基线 417 +14）；`virtual_receiver_host.dart` 与 `virtual_tv_debug_page.dart` lcov 零未覆盖行；`go test -race` ok 40.5s；Swift 宿主 XCTest 33/33；`swiftc -typecheck` CastReceiver 全文件通过。
+  - **TR-17.1/17.2 完成**；TR-17.3（控制面板「查看虚拟电视」直达入口）拆为 Issue 4 后续实施（不影响用户「进调试页验证播放」主路径——已可经设置→诊断进入）；TR-17.4 真机黑帧→重绑恢复出画随 Task 19a 取证。
 
 ## [ ] Task 18: 虚拟电视接收器冷启动幂等自举
 - **Priority**: medium
@@ -456,3 +462,15 @@
   - `programmatic` TR-19.2: 19b 出口日志含电视源 IP 的 200/206 请求与 Range 头；断开后 grants 清空、监听关闭、cast-owned 会话 release 计数正确
   - `human-judgment` TR-19.3: 电视端实拍出画/遥控响应；权限弹窗允许/拒绝两态各走一遍
 - **Notes**: 19b 未具备条件前保持 `[ ]` 不得推测关闭；19a 是 R21 首个可闭环的真机验收，建议与 Task 16 同轮或次轮完成。
+
+---
+
+## [ ] Issue 4: 投屏控制面板「查看虚拟电视」直达入口（Task 17 TR-17.3 拆出）
+- **Discovered During**: Task 17（Round 25）
+- **Blocks Current Task**: No（用户可经 设置→诊断 进入调试页验证播放，不阻断主路径）
+- **Description**:
+  - `lib/ui/cast/cast_sheets.dart` 投屏控制面板（连接成功后）增「查看虚拟电视」入口，`castVirtualReceiverSupported` 门控（iOS-only），经 `Navigator.push` 推 `VirtualTvDebugPage`。
+  - 断言导航不触发 `CastService` 的 stop/disconnect/轮询取消，电视播放不受影响；Android 门控不显示该入口。
+- **Test Requirements**:
+  - `programmatic`: widget 测试——点击入口推入调试页且 CastService 无 stop/dispose/轮询取消调用；Android 门控不显示
+- **Notes**: Task 17 的核心交付（健康自检卡 + 一键重绑）已完成并覆盖；本入口为体验便利性增量，独立实施。

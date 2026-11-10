@@ -78,6 +78,11 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
   bool _busy = false;
   String? _error;
 
+  // Playback health self-check state (Task 17).
+  CastPlaybackHealth? _health;
+  bool _healthBusy = false;
+  String? _healthError;
+
   // LAN media exit self-check state (Go token-gated 0.0.0.0 listener).
   AppRepository? _repository;
   bool _lanBusy = false;
@@ -204,6 +209,49 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
     _ => '待机',
   };
 
+  /// Pulls a one-shot AV engine + render-layer health snapshot from native.
+  Future<void> _refreshHealth() async {
+    if (_healthBusy) return;
+    await _fetchHealth();
+  }
+
+  Future<void> _fetchHealth() async {
+    setState(() {
+      _healthBusy = true;
+      _healthError = null;
+    });
+    try {
+      final health = await _host.playbackHealth();
+      if (mounted) setState(() => _health = health);
+    } on PlatformException catch (error) {
+      if (mounted) {
+        setState(() => _healthError = error.message ?? error.code);
+      }
+    } catch (error) {
+      if (mounted) setState(() => _healthError = '$error');
+    } finally {
+      if (mounted) setState(() => _healthBusy = false);
+    }
+  }
+
+  /// Re-binds every attached view to the current engine's AVPlayer, then
+  /// refreshes the health snapshot so the card reflects the recovery.
+  Future<void> _onRebindViews() async {
+    if (_healthBusy || !_running) return;
+    try {
+      await _host.rebindViews();
+    } on PlatformException catch (error) {
+      if (mounted) {
+        setState(() => _healthError = error.message ?? error.code);
+      }
+      return;
+    } catch (error) {
+      if (mounted) setState(() => _healthError = '$error');
+      return;
+    }
+    await _fetchHealth();
+  }
+
   Future<void> _startLanExit() async {
     final repository = _repository;
     if (repository == null || _lanBusy || _lanEndpoint != null) return;
@@ -276,6 +324,8 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
         _surface(context),
         const SizedBox(height: 12),
         _statusCard(context),
+        const SizedBox(height: 12),
+        _healthCard(context),
         const SizedBox(height: 12),
         _lanExitCard(context),
       ],
@@ -350,6 +400,100 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
       ],
     );
   }
+
+  Widget _healthCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final health = _health;
+    final readyForDisplay = health?.layerReady ?? false;
+    final layerSizeOk = health?.hasLayerSize ?? false;
+    return SettingsCard(
+      children: [
+        SettingsTile(
+          title: '播放自检',
+          subtitle:
+              '引擎状态、画面层就绪与尺寸，用于确认投屏画面实时渲染；有声无画时点「重新绑定画面」',
+          trailing: IconButton(
+            onPressed: _healthBusy ? null : _refreshHealth,
+            icon: const Icon(Icons.refresh_rounded, size: 20),
+            tooltip: '刷新自检',
+          ),
+        ),
+        if (_healthError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              _healthError!,
+              style: TextStyle(color: theme.colorScheme.error, fontSize: 12),
+            ),
+          ),
+        if (health == null)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Text(
+              '尚未采集，点右上角刷新',
+              style: TextStyle(fontSize: 12),
+            ),
+          )
+        else ...[
+          SettingsTile(
+            title: '接收器',
+            value: health.running ? '运行中' : '未运行',
+          ),
+          SettingsTile(
+            title: '引擎挂载',
+            value: health.engineMounted ? '已挂载' : '未挂载',
+          ),
+          SettingsTile(
+            title: '媒体项',
+            value: health.hasCurrentItem ? '已加载' : '无',
+          ),
+          SettingsTile(
+            title: '项状态',
+            value: _itemStatusLabel(health.itemStatus),
+          ),
+          SettingsTile(
+            title: '播放控制',
+            value: _timeControlLabel(health.timeControlStatus),
+          ),
+          SettingsTile(
+            title: '画面层就绪',
+            value: readyForDisplay ? '已出帧' : '未出帧',
+          ),
+          SettingsTile(
+            title: '画面层尺寸',
+            value: layerSizeOk
+                ? '${health.layerWidth.toStringAsFixed(0)} × ${health.layerHeight.toStringAsFixed(0)}'
+                : '0 × 0',
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed:
+                    (_healthBusy || !_running) ? null : _onRebindViews,
+                icon: const Icon(Icons.cached_rounded, size: 18),
+                label: const Text('重新绑定画面'),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  String _itemStatusLabel(String status) => switch (status) {
+    'readyToPlay' => '就绪',
+    'failed' => '失败',
+    'unknown' => '未知',
+    _ => '无',
+  };
+
+  String _timeControlLabel(String status) => switch (status) {
+    'playing' => '播放中',
+    'waiting' => '等待中',
+    _ => '已暂停',
+  };
 
   Widget _lanExitCard(BuildContext context) {
     final theme = Theme.of(context);

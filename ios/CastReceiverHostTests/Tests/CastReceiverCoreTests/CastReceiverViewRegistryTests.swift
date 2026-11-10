@@ -16,6 +16,9 @@ import AVFoundation
 private final class FakeSurface: CastPlayerSurface {
     private(set) var attachedPlayers: [AVPlayer?] = []
     private(set) var appliedStatuses: [(running: Bool, state: CastTransportState)] = []
+    var healthReady: Bool = true
+    var healthWidth: Double = 100
+    var healthHeight: Double = 60
 
     var currentPlayer: AVPlayer? { attachedPlayers.last ?? nil }
 
@@ -25,6 +28,10 @@ private final class FakeSurface: CastPlayerSurface {
 
     func castApply(running: Bool, snapshot: CastMediaSnapshot) {
         appliedStatuses.append((running, snapshot.state))
+    }
+
+    func castLayerHealth() -> (ready: Bool, width: Double, height: Double) {
+        (healthReady, healthWidth, healthHeight)
     }
 }
 

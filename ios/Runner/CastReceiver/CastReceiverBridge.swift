@@ -124,8 +124,71 @@ final class CastReceiverBridge: NSObject {
             }
         case "isRunning":
             result(NSNumber(value: receiver.isRunning))
+        case "playbackHealth":
+            result(playbackHealthPayload())
+        case "rebindViews":
+            registry.rebindAll()
+            flushStatus()
+            result(true)
         default:
             result(FlutterMethodNotImplemented)
+        }
+    }
+
+    // MARK: - playback health
+
+    /// Snapshot of the receiver, its AV engine and every attached view layer,
+    /// returned to Dart for the debug-page "播放自检" card. All AVFoundation
+    /// reads are marshalled onto the main thread (KVO contract).
+    private func playbackHealthPayload() -> [String: Any] {
+        let running = receiver.isRunning
+        let snapshot = receiver.snapshot
+        let engine = receiver.activeEngine as? CastAVPlayerEngine
+        let layer = registry.layerHealthSummary()
+
+        var payload: [String: Any] = [
+            "running": running,
+            "state": snapshot.state.rawValue,
+            "position": snapshot.position,
+            "duration": snapshot.duration,
+            "viewCount": layer.viewCount,
+            "readyForDisplayCount": layer.readyCount,
+            "layerWidth": layer.width,
+            "layerHeight": layer.height,
+        ]
+
+        guard let engine else {
+            payload["engineMounted"] = false
+            return payload
+        }
+        let player = engine.player
+        payload["engineMounted"] = true
+        payload["hasCurrentItem"] = player.currentItem != nil
+        if let item = player.currentItem {
+            payload["itemStatus"] = itemStatusString(item.status)
+        } else {
+            payload["itemStatus"] = "none"
+        }
+        payload["timeControlStatus"] = timeControlString(player.timeControlStatus)
+        payload["rate"] = player.rate
+        return payload
+    }
+
+    private func itemStatusString(_ status: AVPlayerItem.Status) -> String {
+        switch status {
+        case .unknown: return "unknown"
+        case .readyToPlay: return "readyToPlay"
+        case .failed: return "failed"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private func timeControlString(_ status: AVPlayer.TimeControlStatus) -> String {
+        switch status {
+        case .paused: return "paused"
+        case .waitingToPlayAtSpecifiedRate: return "waiting"
+        case .playing: return "playing"
+        @unknown default: return "paused"
         }
     }
 }

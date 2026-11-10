@@ -102,4 +102,83 @@ class VirtualReceiverHost {
           (event as Map).cast<String, Object?>(),
         ),
       );
+
+  /// One-shot diagnostic snapshot of the AV engine + every attached view
+  /// layer, for the debug-page "播放自检" card.
+  Future<CastPlaybackHealth> playbackHealth() async {
+    final result = await _methodChannel.invokeMethod<Map>('playbackHealth');
+    return CastPlaybackHealth.fromJson(
+      (result ?? const {}).cast<String, Object?>(),
+    );
+  }
+
+  /// Re-bind every attached view to the current engine's AVPlayer and push a
+  /// fresh status snapshot. Recovery action for the "audio plays but the
+  /// picture is stale / shows stopped" late-mount symptom.
+  Future<void> rebindViews() => _methodChannel.invokeMethod<void>('rebindViews');
+}
+
+/// AV engine + render-layer health snapshot returned by [playbackHealth].
+///
+/// Every field has a safe default so a partial / older native payload never
+/// crashes the debug card. The seven signals map to the "播放自检" rows.
+class CastPlaybackHealth {
+  const CastPlaybackHealth({
+    required this.running,
+    required this.engineMounted,
+    required this.hasCurrentItem,
+    required this.itemStatus,
+    required this.timeControlStatus,
+    required this.viewCount,
+    required this.readyForDisplayCount,
+    required this.layerWidth,
+    required this.layerHeight,
+    required this.position,
+    required this.duration,
+  });
+
+  final bool running;
+  final bool engineMounted;
+  final bool hasCurrentItem;
+
+  /// `unknown` / `readyToPlay` / `failed` / `none`.
+  final String itemStatus;
+
+  /// `paused` / `playing` / `waiting`.
+  final String timeControlStatus;
+
+  final int viewCount;
+  final int readyForDisplayCount;
+  final double layerWidth;
+  final double layerHeight;
+  final double position;
+  final double duration;
+
+  bool get layerReady => readyForDisplayCount > 0;
+  bool get hasLayerSize => layerWidth > 0 && layerHeight > 0;
+
+  factory CastPlaybackHealth.fromJson(Map<String, Object?> json) {
+    return CastPlaybackHealth(
+      running: json['running'] as bool? ?? false,
+      engineMounted: json['engineMounted'] as bool? ?? false,
+      hasCurrentItem: json['hasCurrentItem'] as bool? ?? false,
+      itemStatus: json['itemStatus'] as String? ?? 'none',
+      timeControlStatus: json['timeControlStatus'] as String? ?? 'paused',
+      viewCount: (json['viewCount'] as num?)?.toInt() ?? 0,
+      readyForDisplayCount:
+          (json['readyForDisplayCount'] as num?)?.toInt() ?? 0,
+      layerWidth: (json['layerWidth'] as num?)?.toDouble() ?? 0,
+      layerHeight: (json['layerHeight'] as num?)?.toDouble() ?? 0,
+      position: (json['position'] as num?)?.toDouble() ?? 0,
+      duration: (json['duration'] as num?)?.toDouble() ?? 0,
+    );
+  }
+
+  @override
+  String toString() =>
+      'CastPlaybackHealth(running: $running, engineMounted: $engineMounted, '
+      'hasCurrentItem: $hasCurrentItem, itemStatus: $itemStatus, '
+      'timeControlStatus: $timeControlStatus, viewCount: $viewCount, '
+      'readyForDisplayCount: $readyForDisplayCount, layer: ${layerWidth}x$layerHeight, '
+      'position: $position, duration: $duration)';
 }
