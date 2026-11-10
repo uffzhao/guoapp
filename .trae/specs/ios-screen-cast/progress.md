@@ -373,3 +373,15 @@
 - Files changed: lib/cast/cast_discovery.dart、lib/ui/cast/cast_sheets.dart、native/core/cast_lan_exit.go、native/core/cast_lan_exit_test.go、test/cast/{cast_discovery_mode,cast_discovery,cast_io_transport,cast_service}_test.dart、.trae/specs/ios-screen-cast/tasks.md。
 - 收尾：pbxproj/workspace 改动 `git restore`（无新 Swift 文件）；ios/Podfile.lock 保持 untracked。
 - Next steps：Task 19a 真机复核（投屏后再进调试页验证出画+播放中徽标+健康自检）；Task 19b 真实 DLNA 电视端到端（单播清扫发现→连接→投屏→Range 206→控制→断连清理）。
+
+## Round 27（Implementation，Task 18：虚拟电视接收器冷启动幂等自举）
+
+- 任务选择：Round 26 完成 Task 20（单播清扫发现）后，剩余可自主交付的高优先级任务为 Task 18（冷启动自举）。Task 19 需真机在手，Issue 4 为体验增量。Task 18 让用户开启虚拟电视后杀进程重启即可直接发现设备，无需每次先进入调试页。
+- 实现（Dart，RED→GREEN，零 Go/Swift 改动）：
+  - `lib/cast/virtual_receiver_host.dart`：新增顶层函数 `bootVirtualReceiverIfEnabled({required LocalStore store, required VirtualReceiverHost host, void Function(String)? log})`。三档早退：非 iOS 平台 → 零通道调用；`store.castVirtualReceiver == false` → 零通道调用；`host.isRunning() == true` → 跳过 start（幂等守卫）。仅在 flag 开且未运行时调用 `host.start()`；`start` 返回 false 或抛异常一律吞掉，经 `DiaryService.add` 记录「冷启动失败/异常」，绝不向上抛。`log` 参数可注入（默认 `DiaryService.add`），测试可直接断言诊断记录。
+  - `lib/main.dart`：`_AppBootstrapState` 新增 `_castReceiverBootstrapped` 布尔守卫；`_initialize()` 在 `LocalStore.open` 成功后、`setState(store=local)` 前调用一次 `bootVirtualReceiverIfEnabled(store: local, host: VirtualReceiverHost())`。重试路径（`onRetry` 再次调用 `_initialize`）因守卫不会重复触发。函数内部已吞错，不影响 bootstrap 主流程。
+- 调试结论：idempotency 用 `isRunning()` 守卫而非模块级 flag——前者还能覆盖「外部已启动（如调试页先开）后冷启动钩子再跑」的场景，避免重复 start；`_castReceiverBootstrapped` 守卫只管 Dart 侧 bootstrap 重试的重复调用。
+- 质量门全绿：`flutter analyze` 0 issue；全量 `flutter test --coverage` 470/470（Round 26 基线 462 +8）；`virtual_receiver_host.dart` lcov 零未覆盖行；本轮无 Go/Swift 改动。
+- Files changed: lib/cast/virtual_receiver_host.dart、lib/main.dart、test/cast/virtual_receiver_host_test.dart、.trae/specs/ios-screen-cast/tasks.md。
+- 提交：`9247835 feat(cast): boot virtual tv receiver at startup when enabled`。
+- Next steps：Task 19a（真机复核：开启虚拟电视→杀进程重启→播放页 TV 直接发现并投屏出声→再进调试页验证画面实时+播放中徽标+健康自检七项）；Task 19b（真实 DLNA 电视单播清扫发现→连接→投屏→Range 206→控制→断连清理）需真机+真电视。
