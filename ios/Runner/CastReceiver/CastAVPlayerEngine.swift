@@ -6,6 +6,12 @@
 //  the Go loopback proxy (the URL delivered via SetAVTransportURI), honouring
 //  HTTP Range requests through AVPlayer's standard resource loader.
 //
+//  Threading contract: every CastPlaybackStateMachine mutation and every
+//  AVPlayer control call runs on the main thread. AVFoundation delivers KVO
+//  callbacks on its private queues, so each observation closure only maps the
+//  payload and hops onto main before touching engine state. The published
+//  snapshot remains readable from any thread through an NSLock.
+//
 
 import Foundation
 import AVFoundation
@@ -17,39 +23,35 @@ import UIKit
 public final class CastAVPlayerEngine: CastMediaEngine {
     public var onStatusChange: (() -> Void)?
 
-    /// Exposed so the Task 4 PlatformView can attach an AVPlayerLayer.
+    /// Exposed so the PlatformView can attach an AVPlayerLayer.
     public let player = AVPlayer()
 
     private let lock = NSLock()
-    private var current = CastMediaSnapshot()
+    private var published = CastMediaSnapshot()
+
+    /// Main-thread-only decision state (see CastPlaybackStateMachine).
+    private var machine = CastPlaybackStateMachine()
+
     private var timeObserver: Any?
     private var statusObserver: NSKeyValueObservation?
     private var itemStatusObserver: NSKeyValueObservation?
     private var durationObserver: NSKeyValueObservation?
     private var rateObserver: NSKeyValueObservation?
     private var tornDown = false
-    /// DLNA Play intent for the current item. AVPlayer may surface a
-    /// transient `.failed` before `.readyToPlay`; once playable again we
-    /// must re-assert play instead of wedging in STOPPED.
-    private var wantsToPlay = false
 
     public init() {
         player.actionAtItemEnd = .pause
         let interval = CMTime(value: 1, timescale: 2)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            guard let self else { return }
-            let seconds = CMTimeGetSeconds(time)
-            self.update { snapshot in
-                if snapshot.state == .playing, seconds.isFinite, seconds >= 0 {
-                    snapshot.position = seconds
-                }
-            }
+            self?.publish { $0.tickPosition(CMTimeGetSeconds(time)) }
         }
         statusObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
-            self?.sync(to: player.timeControlStatus)
+            let status = player.timeControlStatus
+            DispatchQueue.main.async { self?.handleTimeControl(status) }
         }
         rateObserver = player.observe(\.rate, options: [.new]) { [weak self] player, _ in
-            self?.sync(to: player.timeControlStatus, rate: player.rate)
+            let status = player.timeControlStatus
+            DispatchQueue.main.async { self?.handleTimeControl(status) }
         }
     }
 
@@ -58,43 +60,34 @@ public final class CastAVPlayerEngine: CastMediaEngine {
     public var snapshot: CastMediaSnapshot {
         lock.lock()
         defer { lock.unlock() }
-        return current
+        return published
     }
 
-    private func update(_ mutate: (inout CastMediaSnapshot) -> Void) {
+    /// Runs a state-machine mutation on the main thread, publishes the
+    /// resulting snapshot and notifies UI consumers.
+    private func publish(_ mutate: (inout CastPlaybackStateMachine) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        mutate(&machine)
+        let snapshot = machine.snapshot
         lock.lock()
-        mutate(&current)
-        let snapshot = current
+        published = snapshot
         lock.unlock()
-        if snapshot.state == .playing || snapshot.state == .paused {
-            // Position changes are frequent; coalesce onto main for UI consumers.
-        }
         DispatchQueue.main.async { [weak self] in self?.onStatusChange?() }
     }
 
-    private func sync(to status: AVPlayer.TimeControlStatus, rate: Float? = nil) {
-        update { snapshot in
-            guard snapshot.mediaURL != nil else {
-                snapshot.state = .noMediaPresent
-                return
-            }
-            switch status {
-            case .playing:
-                snapshot.state = .playing
-            case .paused:
-                // Distinguish an explicit Stop from a Pause using rate + position:
-                // Stop keeps the declared STOPPED state set in stop(); KVO must
-                // not resurrect it to PAUSED_PLAYBACK.
-                if snapshot.state != .stopped {
-                    snapshot.state = .paused
-                }
-            case .waitingToPlayAtSpecifiedRate:
-                if snapshot.state == .playing { snapshot.state = .transitioning }
-            @unknown default:
-                break
-            }
-            _ = rate
+    private func handleTimeControl(_ status: AVPlayer.TimeControlStatus) {
+        let mapped: CastTimeControlStatus
+        switch status {
+        case .playing:
+            mapped = .playing
+        case .paused:
+            mapped = .paused
+        case .waitingToPlayAtSpecifiedRate:
+            mapped = .waitingToPlay
+        @unknown default:
+            return
         }
+        publish { $0.timeControlChanged(mapped) }
     }
 
     // MARK: CastMediaEngine
@@ -105,54 +98,45 @@ public final class CastAVPlayerEngine: CastMediaEngine {
             guard let self else { return }
             self.itemStatusObserver?.invalidate()
             self.durationObserver?.invalidate()
+            // KVO closures hop to main: the machine is never touched from
+            // AVFoundation's private observation queues.
             self.itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
-                self?.handleItemStatus(item.status)
+                let status = item.status
+                DispatchQueue.main.async { self?.handleItemStatus(status) }
             }
             self.durationObserver = item.observe(\.duration, options: [.initial, .new]) { [weak self] item, _ in
                 let seconds = CMTimeGetSeconds(item.duration)
-                self?.update { snapshot in
-                    if seconds.isFinite, seconds > 0 { snapshot.duration = seconds }
-                }
+                DispatchQueue.main.async { self?.publish { $0.updateDuration(seconds) } }
             }
             self.player.replaceCurrentItem(with: item)
             #if os(iOS)
             self.configureAudioSession()
             #endif
-            self.update { snapshot in
-                snapshot.mediaURL = url
-                snapshot.state = .transitioning
-                snapshot.position = 0
-                snapshot.duration = 0
-            }
-            self.wantsToPlay = false
+            self.publish { $0.load(url: url) }
         }
     }
 
     private func handleItemStatus(_ status: AVPlayerItem.Status) {
+        let mapped: CastItemStatus
         switch status {
-        case .readyToPlay:
-            // Re-assert an in-flight Play if the item flickered failed→ready
-            // or Play arrived before the item was ready.
-            if wantsToPlay && player.timeControlStatus != .playing {
-                player.play()
-            }
-            update { snapshot in
-                if self.wantsToPlay {
-                    snapshot.state = .playing
-                } else if snapshot.state == .transitioning {
-                    snapshot.state = .stopped
-                }
-            }
-        case .failed:
-            update { snapshot in
-                // With a pending Play intent keep TRANSITIONING so a later
-                // readyToPlay can (re)start instead of wedging in STOPPED.
-                snapshot.state = self.wantsToPlay ? .transitioning : .stopped
-            }
         case .unknown:
-            break
+            mapped = .unknown
+        case .readyToPlay:
+            mapped = .readyToPlay
+        case .failed:
+            mapped = .failed
         @unknown default:
-            break
+            return
+        }
+        var reassertPlay = false
+        publish { machine in
+            reassertPlay = machine.itemStatusChanged(
+                mapped,
+                isPlayerPlaying: self.player.timeControlStatus == .playing
+            )
+        }
+        if reassertPlay {
+            player.play()
         }
     }
 
@@ -162,34 +146,25 @@ public final class CastAVPlayerEngine: CastMediaEngine {
             #if os(iOS)
             self.configureAudioSession()
             #endif
-            self.wantsToPlay = true
+            self.publish { $0.intentPlay() }
             self.player.play()
-            self.update { snapshot in
-                if snapshot.mediaURL != nil { snapshot.state = .playing }
-            }
         }
     }
 
     public func pause() {
         DispatchQueue.main.async { [weak self] in
-            self?.player.pause()
-            self?.wantsToPlay = false
-            self?.update { snapshot in
-                if snapshot.mediaURL != nil { snapshot.state = .paused }
-            }
+            guard let self else { return }
+            self.player.pause()
+            self.publish { $0.intentPause() }
         }
     }
 
     public func stop() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.wantsToPlay = false
             self.player.pause()
             self.player.seek(to: .zero)
-            self.update { snapshot in
-                snapshot.state = .stopped
-                snapshot.position = 0
-            }
+            self.publish { $0.intentStop() }
         }
     }
 
@@ -198,10 +173,7 @@ public final class CastAVPlayerEngine: CastMediaEngine {
         let time = CMTime(seconds: clamped, preferredTimescale: 1000)
         DispatchQueue.main.async { [weak self] in
             self?.player.seek(to: time, toleranceBefore: .positiveInfinity, toleranceAfter: .positiveInfinity)
-            self?.update { snapshot in
-                snapshot.position = clamped
-                if snapshot.state == .stopped { /* stay stopped until Play */ }
-            }
+            self?.publish { $0.seek(position: clamped) }
         }
     }
 
@@ -209,14 +181,14 @@ public final class CastAVPlayerEngine: CastMediaEngine {
         let clamped = min(max(value, 0), 100)
         DispatchQueue.main.async { [weak self] in
             self?.player.volume = Float(clamped) / 100.0
-            self?.update { snapshot in snapshot.volume = clamped }
+            self?.publish { $0.updateVolume(clamped) }
         }
     }
 
     public func setMuted(_ value: Bool) {
         DispatchQueue.main.async { [weak self] in
             self?.player.isMuted = value
-            self?.update { snapshot in snapshot.muted = value }
+            self?.publish { $0.updateMuted(value) }
         }
     }
 
@@ -224,7 +196,6 @@ public final class CastAVPlayerEngine: CastMediaEngine {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.tornDown else { return }
             self.tornDown = true
-            self.wantsToPlay = false
             if let token = self.timeObserver { self.player.removeTimeObserver(token) }
             self.timeObserver = nil
             self.statusObserver?.invalidate()
@@ -233,12 +204,7 @@ public final class CastAVPlayerEngine: CastMediaEngine {
             self.rateObserver?.invalidate()
             self.player.pause()
             self.player.replaceCurrentItem(with: nil)
-            self.update { snapshot in
-                snapshot.mediaURL = nil
-                snapshot.state = .noMediaPresent
-                snapshot.position = 0
-                snapshot.duration = 0
-            }
+            self.publish { $0.teardown() }
         }
     }
 

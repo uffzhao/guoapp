@@ -21,7 +21,7 @@ final class CastReceiverBridge: NSObject {
     static let viewTypeId = "duanju/cast-virtual-tv"
 
     private let receiver: CastVirtualReceiver
-    private let views = NSHashTable<CastTVPlatformView>.weakObjects()
+    private let registry: CastReceiverViewRegistry<CastTVPlatformView>
     private var eventSink: FlutterEventSink?
 
     static func register(with registrar: FlutterPluginRegistrar,
@@ -48,33 +48,28 @@ final class CastReceiverBridge: NSObject {
 
     private init(receiver: CastVirtualReceiver) {
         self.receiver = receiver
+        self.registry = CastReceiverViewRegistry(
+            playerProvider: { [weak receiver] in
+                (receiver?.activeEngine as? CastAVPlayerEngine)?.player
+            },
+            statusProvider: { [weak receiver] in
+                guard let receiver else { return (false, CastMediaSnapshot()) }
+                return (receiver.isRunning, receiver.snapshot)
+            }
+        )
         super.init()
     }
 
     // MARK: - platform view registry
 
     func addView(_ view: CastTVPlatformView) {
-        views.add(view)
-        view.attach(to: currentPlayer())
-        view.update(running: receiver.isRunning, snapshot: receiver.snapshot)
+        // Late binding: a view mounted after headless playback started gets
+        // the live player and current PLAYING snapshot immediately.
+        registry.add(view)
     }
 
     func removeView(_ view: CastTVPlatformView) {
-        view.attach(to: nil)
-        views.remove(view)
-    }
-
-    private func currentPlayer() -> AVPlayer? {
-        (receiver.activeEngine as? CastAVPlayerEngine)?.player
-    }
-
-    private func attachViews() {
-        let player = currentPlayer()
-        for view in views.allObjects { view.attach(to: player) }
-    }
-
-    private func detachViews() {
-        for view in views.allObjects { view.attach(to: nil) }
+        registry.remove(view)
     }
 
     // MARK: - status
@@ -84,9 +79,7 @@ final class CastReceiverBridge: NSObject {
         let snapshot = receiver.snapshot
         let payload = statusPayload(running: running, snapshot: snapshot)
         eventSink?(payload)
-        for view in views.allObjects {
-            view.update(running: running, snapshot: snapshot)
-        }
+        registry.flush()
     }
 
     private func statusPayload(running: Bool,
@@ -111,7 +104,7 @@ final class CastReceiverBridge: NSObject {
                 DispatchQueue.main.async {
                     switch outcome {
                     case .success:
-                        self?.attachViews()
+                        self?.registry.rebindAll()
                         self?.flushStatus()
                         result(true)
                     case .failure(let error):
@@ -124,7 +117,7 @@ final class CastReceiverBridge: NSObject {
         case "stop":
             receiver.stop { [weak self] in
                 DispatchQueue.main.async {
-                    self?.detachViews()
+                    self?.registry.detachAll()
                     self?.flushStatus()
                     result(true)
                 }

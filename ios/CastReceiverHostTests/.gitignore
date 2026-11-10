@@ -1,0 +1,7 @@
+# Production sources are staged here by scripts/run_cast_receiver_host_tests.sh
+# and must never be committed (the sources of truth live in
+# ios/Runner/CastReceiver).
+Sources/
+.build/
+.swiftpm/
+*.xcodeproj

@@ -42,18 +42,20 @@ final class CastTVPlatformView: NSObject, FlutterPlatformView {
 
     func view() -> UIView { screen }
 
-    /// Binds the running engine's player (nil when stopped / disposed).
-    func attach(to player: AVPlayer?) {
-        screen.setPlayer(player)
-    }
-
-    func update(running: Bool, snapshot: CastMediaSnapshot) {
-        screen.update(running: running, snapshot: snapshot)
-    }
-
     func dispose() {
         bridge?.removeView(self)
         screen.setPlayer(nil)
+    }
+}
+
+extension CastTVPlatformView: CastPlayerSurface {
+    /// Binds the running engine's player (nil when stopped / disposed).
+    func castAttach(player: AVPlayer?) {
+        screen.setPlayer(player)
+    }
+
+    func castApply(running: Bool, snapshot: CastMediaSnapshot) {
+        screen.update(running: running, snapshot: snapshot)
     }
 }
 
@@ -224,6 +226,12 @@ final class CastTVScreen: UIView {
         CATransaction.setDisableActions(true)
         playerLayer.player = player
         CATransaction.commit()
+        // Late-mounted views may already have a non-zero frame: sync the layer
+        // immediately instead of waiting for the next layout pass (black frame
+        // guard). Zero-bounds views are fixed by layoutSubviews once laid out.
+        if videoContainer.bounds != .zero {
+            playerLayer.frame = videoContainer.bounds
+        }
         setNeedsLayout()
     }
 
