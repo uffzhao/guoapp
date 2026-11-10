@@ -46,9 +46,12 @@ class _FakeHost implements VirtualReceiverHost {
   );
   final Object? playbackHealthError;
   Object? rebindError;
+  Object? playUrlError;
   final calls = <String>[];
   int playbackCalls = 0;
   int rebindCalls = 0;
+  int playUrlCalls = 0;
+  final List<String> playUrlArguments = <String>[];
   var streamCanceled = false;
   late final StreamController<VirtualReceiverStatus> controller =
       StreamController<VirtualReceiverStatus>.broadcast(
@@ -91,6 +94,14 @@ class _FakeHost implements VirtualReceiverHost {
   Future<void> rebindViews() async {
     rebindCalls++;
     final error = rebindError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<void> playUrl(String url) async {
+    playUrlCalls++;
+    playUrlArguments.add(url);
+    final error = playUrlError;
     if (error != null) throw error;
   }
 

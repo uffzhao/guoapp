@@ -173,6 +173,42 @@ void main() {
       await VirtualReceiverHost().rebindViews();
       expect(calls.single.method, 'rebindViews');
     });
+
+    test('playUrl sends the url once over the receiver channel', () async {
+      const mediaUrl = 'https://example.com/clips/a.mp4';
+      setMethodHandler((call) {
+        expect(call.method, 'playUrl');
+        expect(call.arguments, <String, Object?>{'url': mediaUrl});
+        return true;
+      });
+
+      await expectLater(
+        VirtualReceiverHost().playUrl(mediaUrl),
+        completes,
+      );
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'playUrl');
+      expect(calls.single.arguments, <String, Object?>{'url': mediaUrl});
+    });
+
+    test('playUrl surfaces PlatformException from the native side', () async {
+      setMethodHandler(
+        (_) => throw PlatformException(code: 'CAST_INVALID_URL'),
+      );
+      await expectLater(
+        VirtualReceiverHost().playUrl('https://example.com/a.mp4'),
+        throwsA(isA<PlatformException>()),
+      );
+    });
+
+    test('playUrl surfaces MissingPluginException without swallowing it',
+        () async {
+      setMethodHandler((_) => throw MissingPluginException());
+      await expectLater(
+        VirtualReceiverHost().playUrl('https://example.com/a.mp4'),
+        throwsA(isA<MissingPluginException>()),
+      );
+    });
   });
 
   group('status stream', () {

@@ -120,6 +120,15 @@ class VirtualReceiverHost {
   /// fresh status snapshot. Recovery action for the "audio plays but the
   /// picture is stale / shows stopped" late-mount symptom.
   Future<void> rebindViews() => _methodChannel.invokeMethod<void>('rebindViews');
+
+  /// Load and play [url] directly on the running receiver, bypassing the
+  /// SSDP/SOAP cast session. Lets the debug page verify the picture after the
+  /// player page has torn down its cast-owned media session.
+  ///
+  /// Errors (receiver not running, invalid URL, missing plugin) propagate to
+  /// the caller unchanged for UI-level Chinese messaging.
+  Future<void> playUrl(String url) =>
+      _methodChannel.invokeMethod<void>('playUrl', {'url': url});
 }
 
 /// Starts the on-device virtual TV receiver at app startup when the user has
