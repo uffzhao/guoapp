@@ -436,3 +436,36 @@
   - 问题 1（真实 DLNA 发现）：Task 14/15/20 代码全部交付——`selectDiscoveryMode` 按 entitlement×本地网络授权双门禁选择 `loopbackOnly`/`physicalLanUnicast`（单播 /24 清扫，仅需本地网络授权、不需 multicast entitlement）/`physicalLan`（双门禁通过，多播+清扫）；手动输入地址（Task 12）完全绕开 SSDP。真机发现待 iPhone 连接后执行 Task 19b。
   - 问题 2（有声无画/后进页 stopped）：Task 16（主线程状态机+晚绑定）+ Task 17（健康自检+一键重绑）+ Task 18（冷启动自举）+ 本轮 rateObserver 移除。真机复核（先投屏出声→离开→再进调试页，验证画面实时+徽标「播放中」+健康自检七项）待设备连接后执行 Task 19a。
 - Next steps：物理 iPhone `00008110-001A40DA01D9401E` 连接后执行 Task 19a（虚拟电视出画复核，含本轮 rateObserver 修复效果）与 19b（真实 DLNA 电视端到端：单播清扫发现/手动地址连接/Range 206/seek/暂停播放/下一集/音量/断开令牌撤销）。Apple Multicast entitlement 审批落地后 physicalLan 多播路径自动接管，单播清扫继续作为多播被隔离网络的兜底。
+
+## Round 30（Spec Phase，Ralph Loop #1：规划轮，零生产代码改动）
+
+- 输入：用户重提两个问题（同文两遍）——① 投屏到本机虚拟电视后，退出播放页则虚拟电视播放停止，要求在虚拟电视调试页增加「当前 URL 播放」能力以独立验证画面；② 同 WiFi 下确有 DLNA 设备但搜索不到，要求按标准 DLNA 完成发现/连接/投屏。
+- 现状核查（只读，两个根因链均在代码中复核确认）：
+  - 问题 A 根因：`PlaybackPage.dispose`（playback_page.dart L68-82）对每路由独立的 `CastService` 调 `dispose` → SOAP Stop + cast-owned Go 会话释放 + LAN 令牌撤销；同时 `PlaybackSession.dispose` 释放借用的代理会话，loopback 明文 URL 随即失效。虚拟电视接收器本身仍 running（engine 未拆），但已无可达地址可播，调试页也没有任何主动播放入口。
+  - 问题 B 根因一（报文不合规）：`buildMSearch`（cast_protocol.dart L363-376）把 `HOST` 头拼成数据报实际目的地址（单播清扫时为 `主机IP:1900`），而 UPnP Device Architecture 1.1 §1.3.2 要求 M-SEARCH 的 HOST 固定为多播端点 `239.255.255.250:1900`，与目的地址解耦；严格合规的电视对 HOST 不匹配的清扫报文可不应答。
+  - 问题 B 根因二（权限时序）：`CastDiscovery._resolveMode()`（L643-665）首扫 `await requestLocalNetwork()`，其 NWConnection 探针最长 10s；fresh install 缓存为 undetermined 时模式确定性降级 loopbackOnly，4s 扫描窗口被探针吃掉，且用户在系统弹窗授权后没有任何自动重扫——必须手动再扫一次才有机会进物理模式。
+- 本轮新核实的关键事实（决定方案可行性）：
+  - `CastPlaybackStateMachine.intentStop()` 不清 `snapshot.mediaURL`，仅 `teardown()` 清空——SOAP Stop 后 `VirtualReceiverStatus.mediaUrl` 仍携带最近投屏 URL，调试页输入框可直接预填，接收器 stop 后才为空。
+  - loopback 应答器 `CastSsdpResponder.isMSearch` 只判报文首行、`CastSsdp.shouldRespond`（CastDLNAProtocol.swift L406-413）已支持 `ssdp:all`/`upnp:rootdevice`/MediaRenderer URN——固定 HOST 对虚拟电视发现完全透明，loopback 不变量可保。
+  - `CastLanPermissionController.currentPayload()` 是锁内缓存读（非阻塞），Dart 侧 `capabilities()` 不触发探针——非阻塞首扫只需把 `requestLocalNetwork()` 作为在途 future 发出、立即用缓存快照选模式。
+  - `CastAVPlayerEngine` 的 load/play 等方法内部全部自行 `DispatchQueue.main.async`——接收器串行队列新增直链播放调用与既有 SOAP 路径线程契约一致，无需新 KVO（R29 移除 rateObserver 的教训不得回潮）。
+  - `Drama.toJson/fromJson` 完整、`Episode` 以 `raw` JSON map 承载——投屏上下文（剧/集/index/标题）可经 LocalStore 新键 round-trip，无需持久化任何易失 URL/token/会话 id。
+- 规划产出：
+  - spec.md：新增 G10（调试页独立 URL 播放/重播，闭环不依赖投屏会话存活）、G11（标准合规发现 + 权限时序修复）；FR-19（Swift `CastVirtualReceiver.play(url:metadata:completion:)` + Bridge `playUrl`，错误码 `CAST_RECEIVER_NOT_RUNNING`/`CAST_INVALID_URL`）、FR-20（Dart `VirtualReceiverHost.playUrl` 薄封装）、FR-21（新文件 `cast_playback_context.dart` + LocalStore 键 `castLastContext` + CastService 可选 `CastContextStore` + 调试页「URL 播放」卡：mediaUrl 预填/任意 URL 直播/重播当前剧集新鲜 resolve/cast-owned 会话回收）、FR-22（`buildMSearch` 收敛签名并固定 `HOST: 239.255.255.250:1900`，物理模式首轮追加 `ssdp:all` 兼容探测、永不发 loopback、重复轮仅 typed ST）、FR-23（首扫不 await 探针，授权升级后恰好一次自动 rescan，dispose 空转安全）；NFR-9（loopback 不变量、472/33 基线只增、lcov 零未覆盖、Go 零改动）；AC-19..23 逐条映射并标注 programmatic/human-judgment；Open Questions 新增 4 条（2 条已决策、2 条留真机观测）；Critical Files 增补 6 组 R30 条目。
+  - tasks.md：追加 Task 21（Swift playUrl + 新宿主 XCTest `CastVirtualReceiverDirectPlayTests`，不新增 Flutter-free 生产文件故脚本/pbxproj 不变）、Task 22（Dart 通道封装）、Task 23（上下文持久化 + 调试页 URL 播放卡，TR-23.1..23.6 含 widget 测试与 dispose 回收）、Task 24（固定 HOST + ssdp:all，给出精确数据报计数：unicast 首轮 7 封=loopback typed 1 + sweep typed 3 + sweep ssdp:all 3，重复轮 3 封 typed）、Task 25（非阻塞权限 + 一次性授权重扫，Completer 门控测试）、Task 26（真机验收并入 Task 19a/19b，证据落 gitignored `build/verify/cast-ios/r30/`，外部阻塞保持 `[ ]`）。Task 21-23 与 Task 24-25 两条链无相互依赖，可并行。
+- 关键决策：① 不做投屏保活——`PlaybackPage.dispose` 的 teardown 是 Task 11/13 覆盖的显式契约，保活会引入后台会话泄漏与音频抢占，用户诉求由独立 playUrl/重播能力满足；② 重播上下文走 LocalStore `castLastContext`，只存剧/集索引与标题，新鲜明文地址一律点击时重新 `repository.resolve`，不持久化 URL/token；③ 连接/投屏的标准路径（描述解析→SetAVTransportURI→Play→SOAP 遥控）保持不变，本轮只硬化发现报文与权限时序。
+- 质量门约定（实施轮执行，本轮不跑）：`flutter analyze` 0 issue；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 基线 472 只增不减；`cd native && go test -race -count=1 ./...` 绿且 Go 零改动；`bash scripts/run_cast_receiver_host_tests.sh` 基线 33 只增不减；新增/改动 Dart 代码 lcov 零未覆盖行。
+- Files changed: 仅 `.trae/specs/ios-screen-cast/{spec,tasks,progress}.md`；零源码/Go/Swift/工程文件改动；`git status` 仅两份 spec 文档 modified（progress 本轮追加后为第三份）+ untracked `ios/Podfile.lock`。
+- Next steps：实施轮可并行启动 Task 21（Swift 直链播放，无外部阻塞）与 Task 24（SSDP 报文合规），随后 Task 22/23 与 Task 25 串行收口；Task 26 真机验收待物理 iPhone `00008110-001A40DA01D9401E` 在线与同 WiFi DLNA 电视，条件未满足前保持 `[ ]` 不推测关闭。
+
+## Round 31（Implementation，Ralph Loop #2：Task 21 Swift 接收器直链播放 playUrl）
+
+- 任务选择：R30 规划轮（Ralph Loop #1）把用户两个问题拆为 Task 21–26。本轮按优先级与无外部阻塞原则选 **Task 21（Swift 接收器直链播放通道 playUrl，FR-19）**——用户问题 A（退出播放页后虚拟电视停止、要求调试页可独立 URL 播放）链路的原生侧起点，可完全由 macOS 宿主 XCTest 验收，不依赖真机。
+- TDD 过程：先写 `CastVirtualReceiverDirectPlayTests.swift`（4 例，含 NSLock 保护的线程安全 `FakeMediaEngine`），首轮 `swift test` 如预期 RED（`CastVirtualReceiver` 无 `play` 成员、`Lifecycle` 缺 `notRunning/invalidURL` 且未遵 `Equatable`）；再补最小生产代码转 GREEN。
+- 实现（纯 Swift，零 Dart/Go 改动）：
+  - `CastVirtualReceiver.swift`：`Lifecycle` 增 `notRunning`/`invalidURL` 并合成 `Equatable`；新增 `play(url:metadata:completion:)`（入参 String，串行 queue 执行）——非 running/engine 缺失 → `.notRunning`；空串/非 http(s) scheme（与 SetAVTransportURI 同规则）→ `.invalidURL`，失败路径零 engine 交互；合法则按序 `engine.load` + `engine.play`，与既有 SOAP 分发同线程契约（engine 内部自行 main-async，不引入新 KVO）。
+  - `CastReceiverBridge.swift`：MethodChannel 增 wire method `playUrl`（私有 `handlePlayUrl`），参数缺失 → `CAST_INVALID_URL`；Lifecycle 失败映射 `CAST_INVALID_URL`/`CAST_RECEIVER_NOT_RUNNING`（其余错误兜底后者），成功 `result(true)`，回派主线程；default 分支保持 `FlutterMethodNotImplemented`。
+- 测试：宿主 XCTest 37/37（基线 33 +4），覆盖 TR-21.1（idle 拒绝且 fake 零交互）、TR-21.2（空串/ftp/file/无 scheme 四类非法输入零 engine 交互）、TR-21.3（https 按序 load→play 各一次、mediaURL 回读、metadata nil/非 nil 两例）；用例 setUp/tearDown 经 expectation 确定性启停单例，真实绑定 loopback 19001/18080。
+- 质量门全绿：`scripts/run_cast_receiver_host_tests.sh` 37/37；模拟器 SDK `swiftc -typecheck` 全量 CastReceiver（含 Flutter 依赖文件）0 错误；`flutter analyze` 0 issue；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 472/472（零 Dart 改动）；`cd native && go test -race -count=1 ./...` ok 41.4s（零 Go 改动）。
+- 工程卫生：未新增 Flutter-free 生产文件，`run_cast_receiver_host_tests.sh` 的 PRODUCTION_FILES（9 文件）与 pbxproj 均无需变更；新测试文件由 SwiftPM 目录型 testTarget 自动纳入；`project.pbxproj`/workspace 零 diff，`ios/Podfile.lock` 保持 untracked，SwiftPM `Sources/`/`.build/` gitignored。
+- Next steps：Task 22（Dart `VirtualReceiverHost.playUrl` 薄封装 + 通道测试，依赖本轮 wire method）→ Task 23（投屏上下文持久化 + 调试页「URL 播放」卡，用户问题 A 主交付）；并行链 Task 24（SSDP 固定标准 HOST + ssdp:all）/ Task 25（首扫权限非阻塞 + 授权自动重扫）服务用户问题 B；Task 26 真机验收仍外部阻塞。

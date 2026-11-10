@@ -511,3 +511,107 @@
   - 测试 `cast_sheets_test.dart` 新增 `CastControlSheet virtual TV entry` 组 2 例——iOS：入口出现、点击后推入调试页（`find.text('启用虚拟电视')`）、`cast.isConnected` 仍 true、`client.calls` 无新增（无 stop/disconnect）；Android：入口不出现。mock 了 `duanju/cast-receiver` 方法通道与事件通道，`AppScope` 包在 `MaterialApp` 之上使推入路由可取 repository。
   - 质量门：`flutter analyze` 0 issue；全量 `flutter test` 472/472（Round 27 基线 470 +2）；`go test -race` ok 40.5s；Swift 宿主 XCTest 33/33。
 - **Notes**: Task 17 的核心交付（健康自检卡 + 一键重绑）已完成并覆盖；本入口为体验便利性增量，独立实施。
+
+# R30 增补（2026-11-10，Ralph Loop #1）：独立 URL 播放 + 标准 DLNA 发现硬化
+
+## [x] Task 21: Swift 接收器直链播放通道 playUrl（FR-19，用户问题 A 原生侧，Round 31 完成）
+- **Priority**: high
+- **Depends On**: Task 1
+- **Description**:
+  - `ios/Runner/CastReceiver/CastVirtualReceiver.swift`：新增公共方法 `play(url: URL, metadata: String? = nil, completion: (Result<Void, Error>) -> Void)`（方法名实现时可对齐命名规范，通道 wire method 固定为 `playUrl`）。在接收器串行 `queue` 上执行：`phase != .running` 或 `engine == nil` → 失败（`Lifecycle` 新增 `notRunning` case 或等价错误）；URL 解析失败/scheme 非 http/https → 失败（复用 `SetAVTransportURI` 同规则，建议新增 `invalidURL` case），两类失败均不得触碰 engine；合法则依次 `engine.load(url:metadata:)`、`engine.play()` 并回调成功。engine 各方法已自行 `DispatchQueue.main.async`，与既有 SOAP 分发（`dispatch(service:call:)` L253-320）线程契约一致。
+  - `ios/Runner/CastReceiver/CastReceiverBridge.swift`：`handle(_:result:)` 新增 `case "playUrl"`，从 `call.arguments as? [String: Any]` 取 `url` 字符串；空值/类型不符 → `FlutterError(code: "CAST_INVALID_URL", ...)`；receiver 回调失败按错误类型映射 `CAST_RECEIVER_NOT_RUNNING` / `CAST_INVALID_URL`，成功 `result(true)`；default 分支保持 `FlutterMethodNotImplemented`。
+  - 不新增 Flutter-free 生产文件（改动均在已入 PRODUCTION_FILES 的 `CastVirtualReceiver.swift` 与 Flutter 依赖的 Bridge 上），因此 `run_cast_receiver_host_tests.sh` 清单与 pbxproj 无需变更；Bridge 由 `swiftc -typecheck` 全量编译背书。
+- **Acceptance Criteria Addressed**: AC-19
+- **Test Requirements**:
+  - `programmatic` TR-21.1: 新增 `ios/CastReceiverHostTests/Tests/CastReceiverCoreTests/CastVirtualReceiverDirectPlayTests.swift`——未 start（idle）调 play → completion `.failure` 且 FakeMediaEngine 零交互
+  - `programmatic` TR-21.2: running 态传入空串/`ftp://`/`file://`/无 scheme URL → `.failure`，FakeMediaEngine 的 load/play 调用记录为空
+  - `programmatic` TR-21.3: running 态合法 https URL → 按序恰好一次 `load(url:metadata:)` + `play()`，FakeMediaEngine 快照 mediaURL 等于入参 URL；metadata 透传 nil 与非 nil 两例
+  - `programmatic` TR-21.4: `bash scripts/run_cast_receiver_host_tests.sh` 全绿（33 例基线只增不减）；`xcrun swiftc -typecheck ... ios/Runner/CastReceiver/*.swift`（AGENTS.md 命令）0 错误
+- **Notes**: 状态机实证 `intentStop()` 不清 `mediaURL`、仅 `teardown()` 清空——本通道不改变该语义；Bridge 错误码字符串需与 Dart 侧调试页错误映射保持一致。
+- **完成证据（Round 31，纯 Swift TDD，零 Dart/Go 改动）**：
+  - `CastVirtualReceiver.swift`：`Lifecycle` 增 `notRunning`/`invalidURL` 两 case 并合成 `Equatable`（供测试精确断言）；新增公共方法 `play(url rawURL: String, metadata: String? = nil, completion:)`，在接收器串行 `queue` 上执行——`phase != .running` 或 `engine == nil` 回 `.notRunning`，URL 解析失败/scheme 非 http/https（与 `SetAVTransportURI` 同规则）回 `.invalidURL`，两类失败均不触碰 engine；合法则按序 `engine.load(url:metadata:)` + `engine.play()` 后回调成功。入参用 String 而非 URL，使空串等非法输入可在接收器内统一校验（TR-21.2 要求）。
+  - `CastReceiverBridge.swift`：`handle(_:result:)` 增 `case "playUrl"`（抽到私有 `handlePlayUrl`），参数缺失/类型不符 → `FlutterError(CAST_INVALID_URL)`；receiver 失败按 Lifecycle 映射 `CAST_INVALID_URL` / `CAST_RECEIVER_NOT_RUNNING`（`alreadyStarting/bindFailed` 与未知错误兜底到后者），成功 `result(true)`，回派统一切主线程；default 仍 `FlutterMethodNotImplemented`。
+  - 新增宿主测试 `ios/CastReceiverHostTests/Tests/CastReceiverCoreTests/CastVirtualReceiverDirectPlayTests.swift`（SwiftPM 目录型 target 自动纳入，无需改 Package.swift/脚本/pbxproj）：内含线程安全 `FakeMediaEngine`（NSLock 保护 trace/snapshot，实现完整 engine 协议）；4 例覆盖 TR-21.1（idle 调 play → `.notRunning`、fake 零交互）、TR-21.2（running 态空串/`ftp://`/`file://`/无 scheme 四类输入全 `.invalidURL`、load/play 记录为空）、TR-21.3（合法 https 按序恰好一次 load+play、snapshot.mediaURL 等于入参；metadata nil/非 nil 两例）。每个用例 setUp/tearDown 经 expectation 确定性 stop 单例，真实绑定 loopback 19001/18080 启动/关停。
+  - 质量门：`run_cast_receiver_host_tests.sh` 37/37（基线 33 +4）；AGENTS.md 模拟器 SDK `swiftc -typecheck` 全量 CastReceiver（含 Flutter 依赖的 Bridge/PlatformView）0 错误；`flutter analyze` 0 issue；`flutter test` 472/472（零 Dart 改动）；`go test -race` ok（零 Go 改动）。未新增 Flutter-free 生产文件，脚本 PRODUCTION_FILES 清单与 pbxproj 均无需变更。
+
+## [ ] Task 22: Dart 侧 VirtualReceiverHost.playUrl 封装（FR-20）
+- **Priority**: high
+- **Depends On**: Task 21
+- **Description**:
+  - `lib/cast/virtual_receiver_host.dart`：新增 `Future<void> playUrl(String url) => _methodChannel.invokeMethod<void>('playUrl', {'url': url});`，与 start/stop/rebindViews 同风格、同通道（`duanju/cast-receiver`）；不吞异常。
+  - 测试注入点沿用现有可选 `MethodChannel` 构造参数，无需新接缝。
+- **Acceptance Criteria Addressed**: AC-20
+- **Test Requirements**:
+  - `programmatic` TR-22.1: `test/cast/virtual_receiver_host_test.dart` 新增用例——mock handler 断言收到单次 method=`playUrl`、arguments=`{'url': ...}` 且 future 正常完成
+  - `programmatic` TR-22.2: handler 抛 `PlatformException`/`MissingPluginException` 时 `playUrl` 原样上抛（throwsA）
+  - `programmatic` TR-22.3: `virtual_receiver_host.dart` lcov 零未覆盖行；`flutter analyze` 0 issue
+- **Notes**: 纯通道薄封装，不做 URL 校验（校验在 UI 与原生两侧各做一道）。
+
+## [ ] Task 23: 投屏上下文持久化 + 调试页「URL 播放」卡（FR-21，用户问题 A 主交付）
+- **Priority**: high
+- **Depends On**: Task 22
+- **Description**:
+  - 新增 `lib/cast/cast_playback_context.dart`：① 不可变 `CastPlaybackContext`（`Drama drama`、`Episode episode`、`int episodeIndex`，便利 getter `dramaTitle`/`episodeTitle`），`toJson`/`fromJson`（经 `Drama.toJson`/`Drama.fromJson` 与 `Episode.raw` 重建；坏 JSON、缺字段、类型异常安全返 null）；② 抽象 `CastContextStore`（`Future<void> save(CastPlaybackContext)`、`CastPlaybackContext? load()`、`Future<void> clear()`）与生产实现 `LocalStoreCastContextStore`（LocalStore 新字符串键 `castLastContext`，JSON encode/decode）。
+  - `lib/local_store.dart`：新增 `castLastContext` 字符串 getter/setter（仿 `castResumeOnDisconnect` L395/534 范式，走 `_queue` 写链）。
+  - `lib/cast/cast_service.dart`：构造函数新增可选 `CastContextStore? contextStore`（默认 null）；`connect()` 在 `_status = connected` 成功路径末尾、`next()` 切集成功后各调一次 `_contextStore?.save(CastPlaybackContext(drama: _drama!, episode: _episodes![_index], episodeIndex: _index))`；dispose/断连不清除上下文（重播依赖它）。默认 null 时零行为变化。
+  - `lib/ui/player/playback_page.dart` L64：构造 CastService 时传入 `LocalStoreCastContextStore(widget.store)`。
+  - `lib/ui/cast/virtual_tv_debug_page.dart`：在状态卡与健康卡之间新增「URL 播放」`SettingsCard`——`TextField`（控制器初值取最近 `_status.mediaUrl`，status 流更新且输入框未获焦/未手动编辑时同步预填）；「播放 URL」`FilledButton`（运行中且 trim 后非空才可点，Dart 侧 `Uri.tryParse` + scheme http/https 校验，调 `_host.playUrl`，忙态 `_urlBusy` 守卫，成功/失败内联中文反馈，PlatformException 展示 message）；「重播当前剧集」`FilledButton.tonal`（`_contextStore.load()` 非空且运行中可点：重建 Drama/Episode → `repository.resolve` → 空 url/非空 `decryptionKey` 立即 `repository.release(session)` 并经 `castResolveErrorMessage` 出中文错误 → 合法则先释放上一页面持有的 cast-owned 会话再 `playUrl(plan.url)`，登记新 session id）；dispose 用 `Future.sync` 同步发起持有会话的 release（仿 L106-113 LAN 出口模式）。
+  - 测试文件：新增 `test/cast/cast_playback_context_test.dart`；扩 `test/cast/cast_service_test.dart`（注入 fake store 断言 connect/next 保存内容与默认 null 零调用）；扩 `test/ui/cast/virtual_tv_debug_page_test.dart`（卡片渲染/预填/门控/播放 URL/重播成功/加密 plan 拒绝/release 时机/dispose 回收）。
+- **Acceptance Criteria Addressed**: AC-21、AC-22
+- **Test Requirements**:
+  - `programmatic` TR-23.1: context toJson/fromJson round-trip 后 drama.id/episode.id/episodeIndex/标题全相等；损坏 JSON、空字符串、缺 drama 字段 → `fromJson` 返 null 不抛
+  - `programmatic` TR-23.2: `LocalStoreCastContextStore` save→load 闭环、clear 后 load 为 null（`tester.runAsync` 真实事件循环写 LocalStore，见 AGENTS.md widget 时序坑）
+  - `programmatic` TR-23.3: CastService 注入 fake store——connect 成功保存当前剧/集/index；next 成功保存新集；未注入 store 时无任何 save 调用；失败路径不保存
+  - `programmatic` TR-23.4: widget 测试——未运行时两按钮禁用；运行 + 输入非法 scheme 点播放不触通道并显示中文错误；合法 URL 点击触发一次 `playUrl` 且参数精确
+  - `programmatic` TR-23.5: widget 测试——重播成功路径 fake repository 返回明文 plan：resolve 被调用、playUrl 收到新 plan.url、旧会话 release 先于新会话登记；返回非空 decryptionKey 时新会话立即 release、不调 playUrl、展示中文错误
+  - `programmatic` TR-23.6: widget 测试——页面 dispose 释放持有的重播会话（`Future.sync` 断言 release 调用），无会话泄漏；新增/改动 Dart 文件 lcov 零未覆盖行
+- **Notes**: 调试页无 1s 轮询 Timer，但 status 事件流持续，widget 测试仍禁用 `pumpAndSettle`、用显式 `pump`；持久化只存索引数据不存 URL/token（Open Question 已决策）。
+
+## [ ] Task 24: SSDP 固定标准 HOST + ssdp:all 兼容探测（FR-22，用户问题 B 协议侧）
+- **Priority**: high
+- **Depends On**: Task 1（与 Task 21–23 无依赖，可并行）
+- **Description**:
+  - `lib/cast/cast_protocol.dart` L363-376：`buildMSearch` 签名收敛为 `String buildMSearch({String st = mediaRendererDeviceType, int mx = 2})`，报文 HOST 行固定 `HOST: 239.255.255.250:1900`（新增顶层常量如 `standardSsdpHostHeader`），删除 host/port 入参；MAN/MX/ST/USER-AGENT 行不变。
+  - `lib/cast/cast_discovery.dart`：更新两处调用点（`search()` L487、`_sendSweep()` L517）为新签名；数据报目的地址（`_socket.send` 的 address/port）完全不变。新增 ssdp:all 兼容探测：`search()` 在现有 typed ST 探测后，当 `_mode != loopbackOnly` 时执行**首轮一次**的兼容轮——physicalLan 向多播组目标补发 `ST: ssdp:all` 一封；两种物理模式对 `_sweepHosts` 每台补发 ssdp:all 一封（同样逐台 try/catch 吞错）；loopback 目标永不收 ssdp:all。1.2s `_sweepTimer` 重复轮逻辑保持只发 typed ST（`_sendSweep` 现状）。
+  - 应答处理不变：`parseDeviceDescription` 仍严格要求 MediaRenderer:1 + 非空 AVTransport controlURL，ssdp:all 带回的 MediaServer/其他设备在描述阶段自然丢弃。
+  - 同步更新受影响测试：`test/cast/cast_protocol_test.dart` L189-196（改断言固定 HOST、新签名）、`test/cast/cast_io_transport_test.dart` L349-399 清扫用例（目的地址集合断言不变，发送总数与 ST 正文计数按双 ST 更新；physicalLan 多播用例同步）、`test/cast/cast_discovery_test.dart` L298 的 buildMSearch 调用点。
+- **Acceptance Criteria Addressed**: AC-23（协议合规部分）
+- **Test Requirements**:
+  - `programmatic` TR-24.1: 协议测试——任意 ST（MediaRenderer typed 与 `ssdp:all`）下 `buildMSearch` 输出均含 `HOST: 239.255.255.250:1900`，且不含调用方传入的单播 IP HOST
+  - `programmatic` TR-24.2: 记录型假 socket——physicalLanUnicast（3 台 sweep 主机）首轮发送 = loopback typed×1 + sweep typed×3 + sweep ssdp:all×3 = 7 封，目的地址仍为 `127.0.0.1:19001` 与各 `host:1900`，无多播组目的；1.2s 重复轮仅 3 封 typed sweep
+  - `programmatic` TR-24.3: physicalLan 模式多播组收到 typed + ssdp:all 两封，loopback 仅 typed 一封；joinMulticast 行为不变
+  - `programmatic` TR-24.4: loopbackOnly 模式回归守卫——仅 1 封 typed ST 发往 loopback，全报文无 `ssdp:all`，HOST 仍为固定标准值（保证虚拟电视发现零行为变化）
+  - `programmatic` TR-24.5: 既有 ssdp:all 应答（MediaServer 描述）端到端测试仍被描述过滤丢弃，不进 devices
+- **Notes**: 应答器 `CastSsdp.shouldRespond` 已支持 ssdp:all、`isMSearch` 只判首行（CastDLNAProtocol.swift L406-413 / CastSsdpResponder.swift L150-155），固定 HOST 对 loopback 虚拟电视透明；若实现中发现需要新的 Flutter-free Swift 文件才改宿主脚本，预期不需要。
+
+## [ ] Task 25: 首扫权限时序非阻塞 + 授权落地自动重扫（FR-23，用户问题 B 时序侧）
+- **Priority**: high
+- **Depends On**: Task 24（同改 `cast_discovery.dart`，串行避免冲突）
+- **Description**:
+  - `lib/cast/cast_discovery.dart` `_resolveMode()`（L643-665）重构：iOS 分支首次（`!_localNetworkPrompted`）置位守卫后，**不 await** `_permission.requestLocalNetwork()`，改为保留 in-flight future 并挂 `.then`/`try-catch` 完成回调；随即 `await _permission.capabilities()`（原生 `currentPayload()` 为锁内缓存读，非阻塞）取快照选模式返回，保证 `start()` 立即进入 transport 创建与 4s 扫描窗口。
+  - 新增字段 `Future<void>? _permissionPrompt`、`bool _grantRescanScheduled = false`、记录最近一次扫描所用模式 `CastDiscoveryMode? _lastScanMode`。探针回调：完成后重读 `capabilities()`，新模式为物理模式（physicalLan/physicalLanUnicast）且相对 `_lastScanMode` 构成升级、`!_disposed`、`_grantRescanScheduled == false` 时置位并调用一次 `rescan()`（其内部 stop+start，start 再次进入 `_resolveMode` 时因 `_localNetworkPrompted=true` 不再发探针、不重复调度）；denied/未升级/异常 → 不重扫。`dispose()` 置 `_disposed` 后回调空转。
+  - 非 iOS 分支与通道异常降级（loopbackOnly + `_capabilities=null`）语义保持；手动地址、空态 guidance、重扫按钮、4s 窗口不动。
+  - 测试扩 `test/cast/cast_discovery_test.dart`：`_FakePermission` 增加 Completer 门控的 `requestLocalNetwork`（可控制完成时机与结果）与可变 `capabilitiesResult`，配合记录 transport factory 模式序列的现有接缝。
+- **Acceptance Criteria Addressed**: AC-23（权限时序部分）、AC-12（降级不回归）
+- **Test Requirements**:
+  - `programmatic` TR-25.1: 探针 Completer 不完成时，`start()` 仍按 undetermined 快照立即以 loopbackOnly 创建 transport 并在 4s 窗口正常结束（用 fake 时钟/短 scanDuration 断言，无 10s 挂起）
+  - `programmatic` TR-25.2: 探针随后完成 granted（capabilitiesResult 切物理模式）→ 自动触发恰好一次 rescan，factory 收到的模式序列为 `[loopbackOnly, physicalLan|physicalLanUnicast]`；`_grantRescanScheduled` 防重（手动再 rescan 不产生额外自动调度）
+  - `programmatic` TR-25.3: 探针完成 denied → 无自动 rescan，模式停留 loopbackOnly，guidance 为 localNetworkDenied
+  - `programmatic` TR-25.4: start 后 rescan 全程 `requestCalls == 1`（弹窗仅一次）；非 iOS 构造 requestCalls == 0 且首模式即 physicalLan
+  - `programmatic` TR-25.5: 探针 pending 期间 dispose → 完成回调不抛异常、不触发 rescan、不 notify（`_disposed` 守卫）
+  - `programmatic` TR-25.6: capabilities() 通道异常仍确定性降级 loopbackOnly，扫描窗口正常结束（NFR-7 回归）
+- **Notes**: 原生侧无改动（`CastLanPermissionController` 缓存语义已满足）；本轮 Go 零改动。
+
+## [ ] Task 26: R30 真机验收合并（外部阻塞，并入 Task 19，不开新生产代码）
+- **Priority**: medium
+- **Depends On**: Task 21、Task 22、Task 23、Task 24、Task 25、物理 iPhone `00008110-001A40DA01D9401E` 在线、同 WiFi DLNA 电视（或 Mac 假电视夹具）
+- **Description**:
+  - 本任务不写生产代码，只把 R30 新验收点并入 Task 19 的 19a/19b 证据计划，证据落 gitignored `build/verify/cast-ios/r30/`：
+  - 19a 增补：投屏虚拟电视后**退出播放页** → 进调试页确认 SOAP Stop 后状态为已停止、`mediaUrl` 仍预填 → 用「播放 URL」直接播同一 loopback 地址（若会话仍活）与任意公网可播 mp4 各一次，确认独立出画；再点「重播当前剧集」验证新鲜 resolve 的 plan 出画、`session_end` 闭合；离开页面确认重播会话 release。
+  - 19b 增补：首次开扫描观察 undetermined 下首扫立即结束（不卡 10s）→ 弹窗授权后自动重扫发现真实电视；抓包/日志确认 M-SEARCH 固定 `HOST: 239.255.255.250:1900` 与首轮 ssdp:all；随后描述解析→连接→SetAVTransportURI→Play→Seek/暂停/音量/下一集→断连清理全链路。
+- **Acceptance Criteria Addressed**: AC-21（human 部分）、AC-23（human 部分）、AC-17
+- **Test Requirements**:
+  - `human-judgment` TR-26.1: 退出播放页后调试页独立播放/重播的实拍录屏与状态徽标一致性
+  - `programmatic` TR-26.2: 真机 syslog（`castdiag`）/app.log 取证：playUrl 的 `av load/av ready`、固定 HOST 报文、授权后单次自动 rescan、Go `session_end` 平衡
+  - `human-judgment` TR-26.3: 真实电视（或 Mac 假 DMR）发现到断连的完整矩阵复核
+- **Notes**: 外部条件未满足前保持 `[ ]`，不得推测关闭；代码侧质量门（analyze 0 / Flutter 472 基线只增 / go -race / Swift host 33 基线只增）在 Task 21–25 内闭环，不依赖本任务。
