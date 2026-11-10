@@ -36,7 +36,6 @@ public final class CastAVPlayerEngine: CastMediaEngine {
     private var statusObserver: NSKeyValueObservation?
     private var itemStatusObserver: NSKeyValueObservation?
     private var durationObserver: NSKeyValueObservation?
-    private var rateObserver: NSKeyValueObservation?
     private var tornDown = false
 
     public init() {
@@ -45,11 +44,13 @@ public final class CastAVPlayerEngine: CastMediaEngine {
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             self?.publish { $0.tickPosition(CMTimeGetSeconds(time)) }
         }
+        // Only observe timeControlStatus: it fully reflects play/pause/waiting
+        // and changes whenever rate transitions between 0 and 1. A separate
+        // rate observer is redundant and, worse, can read a stale
+        // timeControlStatus (e.g. .paused right after play()) and clobber the
+        // PLAYING state set by intentPlay() — the exact "sound plays but UI
+        // says stopped" defect.
         statusObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
-            let status = player.timeControlStatus
-            DispatchQueue.main.async { self?.handleTimeControl(status) }
-        }
-        rateObserver = player.observe(\.rate, options: [.new]) { [weak self] player, _ in
             let status = player.timeControlStatus
             DispatchQueue.main.async { self?.handleTimeControl(status) }
         }
@@ -201,7 +202,6 @@ public final class CastAVPlayerEngine: CastMediaEngine {
             self.statusObserver?.invalidate()
             self.itemStatusObserver?.invalidate()
             self.durationObserver?.invalidate()
-            self.rateObserver?.invalidate()
             self.player.pause()
             self.player.replaceCurrentItem(with: nil)
             self.publish { $0.teardown() }
