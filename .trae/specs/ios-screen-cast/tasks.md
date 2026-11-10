@@ -534,7 +534,7 @@
   - 新增宿主测试 `ios/CastReceiverHostTests/Tests/CastReceiverCoreTests/CastVirtualReceiverDirectPlayTests.swift`（SwiftPM 目录型 target 自动纳入，无需改 Package.swift/脚本/pbxproj）：内含线程安全 `FakeMediaEngine`（NSLock 保护 trace/snapshot，实现完整 engine 协议）；4 例覆盖 TR-21.1（idle 调 play → `.notRunning`、fake 零交互）、TR-21.2（running 态空串/`ftp://`/`file://`/无 scheme 四类输入全 `.invalidURL`、load/play 记录为空）、TR-21.3（合法 https 按序恰好一次 load+play、snapshot.mediaURL 等于入参；metadata nil/非 nil 两例）。每个用例 setUp/tearDown 经 expectation 确定性 stop 单例，真实绑定 loopback 19001/18080 启动/关停。
   - 质量门：`run_cast_receiver_host_tests.sh` 37/37（基线 33 +4）；AGENTS.md 模拟器 SDK `swiftc -typecheck` 全量 CastReceiver（含 Flutter 依赖的 Bridge/PlatformView）0 错误；`flutter analyze` 0 issue；`flutter test` 472/472（零 Dart 改动）；`go test -race` ok（零 Go 改动）。未新增 Flutter-free 生产文件，脚本 PRODUCTION_FILES 清单与 pbxproj 均无需变更。
 
-## [ ] Task 22: Dart 侧 VirtualReceiverHost.playUrl 封装（FR-20）
+## [x] Task 22: Dart 侧 VirtualReceiverHost.playUrl 封装（FR-20，Round 32 完成）
 - **Priority**: high
 - **Depends On**: Task 21
 - **Description**:
@@ -546,6 +546,11 @@
   - `programmatic` TR-22.2: handler 抛 `PlatformException`/`MissingPluginException` 时 `playUrl` 原样上抛（throwsA）
   - `programmatic` TR-22.3: `virtual_receiver_host.dart` lcov 零未覆盖行；`flutter analyze` 0 issue
 - **Notes**: 纯通道薄封装，不做 URL 校验（校验在 UI 与原生两侧各做一道）。
+- **完成证据（Round 32，纯 Dart TDD，零 Go/Swift 改动）**：
+  - `lib/cast/virtual_receiver_host.dart`：`VirtualReceiverHost` 增 `playUrl(String url)`——经既有 `duanju/cast-receiver` MethodChannel 发 wire method `playUrl`、载荷 `{'url': url}`，与 `rebindViews`/`stop` 同为表达式体薄封装；不吞异常，`PlatformException`（原生 `CAST_INVALID_URL`/`CAST_RECEIVER_NOT_RUNNING`）与 `MissingPluginException` 原样上抛，中文反馈留给 Task 23 UI 层。
+  - `test/cast/virtual_receiver_host_test.dart` method channel 组新增 3 例：TR-22.1（handler 内断言 method/arguments + 外层断言单次调用且 completes）、TR-22.2 两例（PlatformException、MissingPluginException 各一，throwsA 原样透传）。
+  - `test/ui/cast/virtual_tv_debug_page_test.dart`：`_FakeHost implements VirtualReceiverHost` 补 `playUrl` 实现（`playUrlCalls`/`playUrlArguments` 记录 + `playUrlError` 接缝，与 `rebindViews` 同范式），消除接口新增成员导致的 `non_abstract_class_inherits_abstract_member` 分析错误；接缝供 Task 23 widget 测试使用。
+  - 质量门：`flutter analyze` 0 issue；全量 `flutter test --coverage` 475/475（Round 31 基线 472 +3）；`virtual_receiver_host.dart` lcov LF:64/LH:64 零未覆盖行；`cd native && go test -race -count=1 ./...` ok 39.5s（零 Go 改动）；零 Swift 改动，宿主 XCTest 37 例基线不变。
 
 ## [ ] Task 23: 投屏上下文持久化 + 调试页「URL 播放」卡（FR-21，用户问题 A 主交付）
 - **Priority**: high

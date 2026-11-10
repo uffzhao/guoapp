@@ -469,3 +469,15 @@
 - 质量门全绿：`scripts/run_cast_receiver_host_tests.sh` 37/37；模拟器 SDK `swiftc -typecheck` 全量 CastReceiver（含 Flutter 依赖文件）0 错误；`flutter analyze` 0 issue；`flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 472/472（零 Dart 改动）；`cd native && go test -race -count=1 ./...` ok 41.4s（零 Go 改动）。
 - 工程卫生：未新增 Flutter-free 生产文件，`run_cast_receiver_host_tests.sh` 的 PRODUCTION_FILES（9 文件）与 pbxproj 均无需变更；新测试文件由 SwiftPM 目录型 testTarget 自动纳入；`project.pbxproj`/workspace 零 diff，`ios/Podfile.lock` 保持 untracked，SwiftPM `Sources/`/`.build/` gitignored。
 - Next steps：Task 22（Dart `VirtualReceiverHost.playUrl` 薄封装 + 通道测试，依赖本轮 wire method）→ Task 23（投屏上下文持久化 + 调试页「URL 播放」卡，用户问题 A 主交付）；并行链 Task 24（SSDP 固定标准 HOST + ssdp:all）/ Task 25（首扫权限非阻塞 + 授权自动重扫）服务用户问题 B；Task 26 真机验收仍外部阻塞。
+
+## Round 32（Implementation，Ralph Loop #3：Task 22 Dart playUrl 通道封装）
+
+- 任务选择：R30 规划的两条链中，问题 A 链 Task 21（Swift 原生 playUrl，Round 31）已交付，本轮按依赖顺序选 **Task 22（Dart 侧 VirtualReceiverHost.playUrl 封装，FR-20/AC-20）**——纯 Dart 薄封装、无外部阻塞，是 Task 23 调试页「URL 播放」卡的直接前置。
+- TDD 过程（RED→GREEN）：先在 `test/cast/virtual_receiver_host_test.dart` method channel 组写 3 例，首轮编译即 RED（`The method 'playUrl' isn't defined for the type 'VirtualReceiverHost'`）；在 `VirtualReceiverHost` 加表达式体方法后转 GREEN。
+- 实现（纯 Dart，零 Go/Swift 改动）：
+  - `lib/cast/virtual_receiver_host.dart`：新增 `Future<void> playUrl(String url) => _methodChannel.invokeMethod<void>('playUrl', {'url': url})`，复用 `duanju/cast-receiver` 通道，与 `stop`/`rebindViews` 同风格；不吞异常，原生 `PlatformException`（CAST_INVALID_URL/CAST_RECEIVER_NOT_RUNNING）与 `MissingPluginException` 原样上抛，URL 合法性校验留给 UI（Task 23）与原生（Task 21 已做）两侧。
+  - `test/ui/cast/virtual_tv_debug_page_test.dart`：`_FakeHost implements VirtualReceiverHost` 随接口补 `playUrl`（playUrlCalls/playUrlArguments 记录 + playUrlError 接缝，对齐 rebindViews 范式），修复 analyze 报的 non_abstract_class_inherits_abstract_member；接缝留给 Task 23 widget 测试。
+- 测试：TR-22.1（单次 playUrl、参数精确 `{'url': ...}`、completes）、TR-22.2（PlatformException/MissingPluginException 各一例 throwsA）全部落地；该文件 23→26 例。
+- 质量门全绿：`flutter analyze` 0 issue；`flutter test --coverage --dart-define=DISABLE_REMOTE_IMAGES=true` 475/475（基线 472 +3）；`lib/cast/virtual_receiver_host.dart` lcov LF:64/LH:64 零未覆盖行（TR-22.3）；`cd native && go test -race -count=1 ./...` ok 39.5s（零 Go 改动）；零 Swift 改动，宿主 XCTest 37 例基线不变故未重跑。
+- 工程卫生：未新增文件、未改 pbxproj/entitlements/xcconfig；`ios/Podfile.lock` 保持 untracked。
+- Next steps：Task 23（投屏上下文持久化 cast_playback_context.dart + LocalStore castLastContext 键 + CastService 可选 CastContextStore + 调试页「URL 播放」卡，用户问题 A 主交付，TR-23.1..23.6）；并行链 Task 24（SSDP 固定 HOST + ssdp:all）/Task 25（首扫权限非阻塞 + 授权自动重扫）服务用户问题 B；Task 26 真机验收仍外部阻塞。
