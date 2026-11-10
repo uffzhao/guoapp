@@ -9,6 +9,7 @@ import 'cast_discovery.dart';
 import 'cast_dlna_client.dart';
 import 'cast_error_mapper.dart';
 import 'cast_lan_exit.dart';
+import 'cast_lan_permission.dart';
 
 /// High-level cast connection state consumed by the player UI.
 enum CastStatus { idle, scanning, connecting, connected, error }
@@ -54,9 +55,10 @@ class CastService extends ChangeNotifier {
     required this._repository,
     CastDiscovery? discovery,
     CastDlnaClientFactory? clientFactory,
+    CastLanPermission? permission,
     this.pollInterval = const Duration(seconds: 1),
     this.maxPollFailures = 3,
-  }) : _discovery = discovery ?? CastDiscovery(),
+  }) : _discovery = discovery ?? CastDiscovery(permission: permission),
        _ownsDiscovery = discovery == null,
        _clientFactory = clientFactory ?? _defaultClientFactory {
     _discovery.addListener(_onDiscoveryChanged);
@@ -133,6 +135,10 @@ class CastService extends ChangeNotifier {
 
   List<CastDevice> get devices => _discovery.devices;
   bool get scanning => _discovery.scanning;
+
+  /// Permission-specific explanation for the empty device list, derived from
+  /// the latest native capability snapshot observed during a scan.
+  CastDiscoveryGuidance get guidance => _discovery.guidance;
 
   Future<void> startScan() => _discovery.start();
   Future<void> stopScan() => _discovery.stop();

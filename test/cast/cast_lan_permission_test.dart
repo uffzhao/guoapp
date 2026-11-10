@@ -212,6 +212,68 @@ void main() {
     });
   });
 
+  group('discovery empty-state guidance', () {
+    const granted = CastLanCapabilities(
+      multicastEntitlement: true,
+      localNetwork: CastLocalNetworkStatus.granted,
+    );
+    const denied = CastLanCapabilities(
+      multicastEntitlement: true,
+      localNetwork: CastLocalNetworkStatus.denied,
+    );
+    const undetermined = CastLanCapabilities(
+      multicastEntitlement: true,
+      localNetwork: CastLocalNetworkStatus.undetermined,
+    );
+    const noEntitlement = CastLanCapabilities(
+      multicastEntitlement: false,
+      localNetwork: CastLocalNetworkStatus.granted,
+    );
+
+    test('non-iOS never shows permission guidance', () {
+      expect(
+        castDiscoveryGuidance(isIOS: false, capabilities: denied),
+        CastDiscoveryGuidance.none,
+      );
+      expect(
+        castDiscoveryGuidance(isIOS: false, capabilities: null),
+        CastDiscoveryGuidance.none,
+      );
+    });
+
+    test('iOS denied points the user at system settings', () {
+      expect(
+        castDiscoveryGuidance(isIOS: true, capabilities: denied),
+        CastDiscoveryGuidance.localNetworkDenied,
+      );
+    });
+
+    test('iOS undetermined asks for the privacy grant', () {
+      expect(
+        castDiscoveryGuidance(isIOS: true, capabilities: undetermined),
+        CastDiscoveryGuidance.localNetworkUndetermined,
+      );
+    });
+
+    test('iOS granted without entitlement suggests manual address entry', () {
+      expect(
+        castDiscoveryGuidance(isIOS: true, capabilities: noEntitlement),
+        CastDiscoveryGuidance.multicastEntitlementMissing,
+      );
+    });
+
+    test('iOS fully granted or a missing snapshot uses the generic copy', () {
+      expect(
+        castDiscoveryGuidance(isIOS: true, capabilities: granted),
+        CastDiscoveryGuidance.none,
+      );
+      expect(
+        castDiscoveryGuidance(isIOS: true, capabilities: null),
+        CastDiscoveryGuidance.none,
+      );
+    });
+  });
+
   group('default construction', () {
     test(
       'uses the host platform flag (macOS host behaves as non-iOS)',

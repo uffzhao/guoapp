@@ -373,7 +373,7 @@
   - 质量门：`flutter analyze` 0 issue（修复了测试里 equal_elements_in_set 警告，改用空集 `..add` 验证去重）、`flutter test --coverage` 392/392、`go test -race -count=1 ./...` ok 41s、CastReceiver 全量 `swiftc -typecheck` 与 AppDelegate `-parse` 通过；上轮已实证 `python3 scripts/build_ios.py` 整包真机构建成功（Runner.app 78.2MB + unsigned IPA），pbxproj 仅四处文件引用（DCAA/DCAB …0011/…0012），pod install 噪声提交前已 restore。
   - TR-14.1/14.2/14.3 全部满足；TR-14.4（真机首次物理扫描隐私弹窗人眼取证）随 Task 19 在门户审批落地后执行。外部阻塞不变：Apple Developer 门户 Multicast Networking capability 人工审批（App ID `com.duanju.duanjuApp`，Account Holder 提交）。
 
-## [ ] Task 15: Dart 物理局域网 SSDP 发现模式与权限降级 UX
+## [x] Task 15: Dart 物理局域网 SSDP 发现模式与权限降级 UX（Round 24 完成）
 - **Priority**: high
 - **Depends On**: Task 14
 - **Description**:
@@ -389,6 +389,12 @@
   - `programmatic` TR-15.4: widget 测试覆盖权限空态文案、重扫与手动入口可达性
   - `human-judgment` TR-15.5: 真机真电视发现留 Task 19
 - **Notes**: 不改动 Go 出口组件；数据面（castLanStart/Open）已在 10a/10c/13 备妥。
+- **完成证据（Round 24，纯 Dart，零 Go/Swift 改动）**：
+  - `cast_discovery.dart`：新增 `CastDiscoveryMode` 枚举与 `selectDiscoveryMode(...)` 纯函数（iOS 需 entitlement+本地网络双门禁才 physical，非 iOS 恒 physical）；`SsdpTransportFactory` 签名改为接收 mode；`IoCastSsdpTransport.create` 按 mode 决定 bind 地址（loopback/anyIPv4）、探测目标（physical 同时探多播+loopback）、`joinMulticast` 加入 SSDP 组接收 NOTIFY（失败降级不阻塞发现）；`CastDiscovery` 构造接收 `CastLanPermission` 与 `isIOS`，每次扫描经 `_resolveMode()` 查权限快照（首扫触发一次本地网络弹窗，重扫不重复弹），`_ensureTransport(mode)` 每个扫描窗口重建 owned transport（mode 切换自然生效），权限通道异常确定性回退 loopback-only；空态引导 `castDiscoveryGuidance(...)` 按 denied/undetermined/multicastEntitlementMissing/none 四态输出。
+  - `cast_protocol.dart`：`parseSsdpHeaders` 同时接受 M-SEARCH 应答（HTTP/）与 NOTIFY 公告（NOTIFY ），其余噪声返回 null。
+  - `cast_service.dart`：构造可选注入 `CastLanPermission` 透传到 `CastDiscovery`，新增 `guidance` getter 供 UI。
+  - `cast_sheets.dart`：空态副标题按 `guidance` 四态切换中文文案，`TextAlign.center` 防长文案换行错位。
+  - 测试：`cast_discovery_mode_test.dart`（selectDiscoveryMode 真值表 + override）、`cast_discovery_test.dart` 增 10 例（权限驱动模式四态+非 iOS+重扫不重复弹窗+capabilities/prompt 失败降级+NOTIFY 解析+dispose 期间 transport 创建的资源回收）、`cast_io_transport_test.dart` 增 8 例（physical 绑 any+双 target+joinMulticast、loopback 零多播、join 失败降级）、`cast_lan_permission_test.dart` 增 guidance 映射。全量 417/417，`cast_discovery.dart`/`cast_lan_permission.dart`/`cast_protocol.dart` lcov 零未覆盖行，`flutter analyze` 0 issue，`go test -race` ok 40.9s。TR-15.1~15.4 全部满足；TR-15.5 真机真电视随 Task 19。
 
 ## [x] Task 16: CastAVPlayerEngine 主线程状态机硬化与晚绑定回归（问题 2 核心修复，无外部阻塞，建议首个实施，Round 22 完成）
 - **Priority**: high

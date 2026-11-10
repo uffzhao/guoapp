@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:duanju_app/cast/cast_device.dart';
 import 'package:duanju_app/cast/cast_discovery.dart';
+import 'package:duanju_app/cast/cast_lan_permission.dart';
+import 'package:duanju_app/cast/cast_protocol.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeSsdp implements CastSsdpTransport {
@@ -10,6 +13,9 @@ class _FakeSsdp implements CastSsdpTransport {
   int searches = 0;
   bool disposed = false;
   Object? replyError;
+
+  @override
+  CastDiscoveryMode mode = CastDiscoveryMode.physicalLan;
 
   void emit(String data) {
     if (replyError != null) {
@@ -29,6 +35,40 @@ class _FakeSsdp implements CastSsdpTransport {
   Future<void> dispose() async {
     disposed = true;
     await controller.close();
+  }
+}
+
+class _FakePermission extends CastLanPermission {
+  _FakePermission({
+    required this.isIOSValue,
+    this.capabilitiesResult = CastLanCapabilities.unrestricted,
+    this.capabilitiesError,
+    this.requestError,
+  }) : super(isIOS: isIOSValue);
+
+  final bool isIOSValue;
+  CastLanCapabilities capabilitiesResult;
+  CastLocalNetworkStatus requestResult = CastLocalNetworkStatus.granted;
+  Object? capabilitiesError;
+  Object? requestError;
+  int capabilitiesCalls = 0;
+  int requestCalls = 0;
+  final List<CastDiscoveryMode> factoryModes = <CastDiscoveryMode>[];
+
+  @override
+  Future<CastLanCapabilities> capabilities() async {
+    capabilitiesCalls++;
+    final error = capabilitiesError;
+    if (error != null) throw error;
+    return capabilitiesResult;
+  }
+
+  @override
+  Future<CastLocalNetworkStatus> requestLocalNetwork() async {
+    requestCalls++;
+    final error = requestError;
+    if (error != null) throw error;
+    return requestResult;
   }
 }
 
@@ -215,12 +255,95 @@ void main() {
     final discovery = CastDiscovery(
       scanDuration: duration,
       fetchDescription: (_) async => '',
-      transportFactory: () async => throw StateError('socket bind denied'),
+      transportFactory: (_) async =>
+          throw StateError('socket bind denied'),
     );
     addTearDown(discovery.dispose);
     await expectLater(discovery.start(), completes);
     expect(discovery.scanning, isFalse);
     expect(discovery.devices, isEmpty);
+  });
+
+  group('SSDP NOTIFY (unsolicited renderer announcements)', () {
+    String notifyAlive(String location) => [
+          'NOTIFY * HTTP/1.1',
+          'HOST: 239.255.255.250:1900',
+          'CACHE-CONTROL: max-age=1800',
+          'NT: $mediaRendererDeviceType',
+          'NTS: ssdp:alive',
+          'USN: uuid:tv-notify::$mediaRendererDeviceType',
+          'LOCATION: $location',
+          '',
+          '',
+        ].join('\r\n');
+
+    final notifyByeBye = [
+      'NOTIFY * HTTP/1.1',
+      'HOST: 239.255.255.250:1900',
+      'NT: urn:schemas-upnp-org:device:MediaRenderer:1',
+      'NTS: ssdp:byebye',
+      'USN: uuid:tv-notify::urn:schemas-upnp-org:device:MediaRenderer:1',
+      '',
+      '',
+    ].join('\r\n');
+
+    test('parser accepts NOTIFY and responses but rejects M-SEARCH', () {
+      final headers = parseSsdpHeaders(notifyAlive('http://192.168.1.20/d.xml'));
+      expect(headers?['nts'], 'ssdp:alive');
+      expect(headers?['location'], 'http://192.168.1.20/d.xml');
+
+      final response = parseSsdpHeaders(_reply('http://127.0.0.1/d.xml'));
+      expect(response?['location'], 'http://127.0.0.1/d.xml');
+
+      final search = parseSsdpHeaders(buildMSearch(
+        host: '239.255.255.250',
+        port: 1900,
+      ));
+      expect(search, isNull);
+    });
+
+    test('an ssdp:alive NOTIFY adds the renderer without an M-SEARCH reply',
+        () async {
+      const loc = 'http://192.168.1.20:52235/description.xml';
+      descriptions[loc] = _description('客厅电视', 'uuid:tv-notify');
+      final discovery = build();
+      addTearDown(discovery.dispose);
+
+      final done = discovery.start();
+      ssdp.emit(notifyAlive(loc));
+      await done;
+
+      expect(discovery.devices, hasLength(1));
+      expect(discovery.devices.single.friendlyName, '客厅电视');
+      expect(discovery.devices.single.isLoopback, isFalse);
+    });
+
+    test('an ssdp:byebye NOTIFY without LOCATION is ignored safely',
+        () async {
+      final discovery = build();
+      addTearDown(discovery.dispose);
+
+      final done = discovery.start();
+      ssdp.emit(notifyByeBye);
+      await expectLater(done, completes);
+      expect(discovery.scanning, isFalse);
+      expect(discovery.devices, isEmpty);
+    });
+
+    test('alive NOTIFY and M-SEARCH replies de-duplicate by UDN', () async {
+      const loc = 'http://192.168.1.20:52235/description.xml';
+      descriptions[loc] = _description('客厅电视', 'uuid:tv-notify');
+      final discovery = build();
+      addTearDown(discovery.dispose);
+
+      final done = discovery.start();
+      ssdp.emit(notifyAlive(loc));
+      ssdp.emit(_reply(loc));
+      await done;
+
+      expect(discovery.devices, hasLength(1));
+      expect(fetched, hasLength(1));
+    });
   });
 
   group('manual renderer resolution', () {
@@ -236,7 +359,7 @@ void main() {
           if (body == null) throw StateError('not found $location');
           return body;
         },
-        transportFactory: () async {
+        transportFactory: (_) async {
           transportCreates++;
           return _FakeSsdp();
         },
@@ -304,6 +427,198 @@ void main() {
         throwsA(isA<StateError>()),
       );
       expect(discovery.devices, isEmpty);
+    });
+  });
+
+  group('permission-driven discovery mode', () {
+    const denied = CastLanCapabilities(
+      multicastEntitlement: true,
+      localNetwork: CastLocalNetworkStatus.denied,
+    );
+    const undetermined = CastLanCapabilities(
+      multicastEntitlement: true,
+      localNetwork: CastLocalNetworkStatus.undetermined,
+    );
+    const grantedNoEntitlement = CastLanCapabilities(
+      multicastEntitlement: false,
+      localNetwork: CastLocalNetworkStatus.granted,
+    );
+    const fullyGranted = CastLanCapabilities(
+      multicastEntitlement: true,
+      localNetwork: CastLocalNetworkStatus.granted,
+    );
+
+    CastDiscovery build(_FakePermission permission) {
+      return CastDiscovery(
+        scanDuration: duration,
+        fetchDescription: (_) async => '',
+        permission: permission,
+        isIOS: permission.isIOSValue,
+        transportFactory: (mode) async {
+          permission.factoryModes.add(mode);
+          return _FakeSsdp();
+        },
+      );
+    }
+
+    test('iOS denied local network falls back to loopback with guidance',
+        () async {
+      final permission = _FakePermission(
+        isIOSValue: true,
+        capabilitiesResult: denied,
+      );
+      final discovery = build(permission);
+      addTearDown(discovery.dispose);
+
+      await discovery.start();
+
+      expect(permission.factoryModes, [CastDiscoveryMode.loopbackOnly]);
+      expect(permission.requestCalls, 1);
+      expect(
+        discovery.guidance,
+        CastDiscoveryGuidance.localNetworkDenied,
+      );
+    });
+
+    test('iOS undetermined local network stays loopback and prompts once',
+        () async {
+      final permission = _FakePermission(
+        isIOSValue: true,
+        capabilitiesResult: undetermined,
+      );
+      final discovery = build(permission);
+      addTearDown(discovery.dispose);
+
+      await discovery.start();
+
+      expect(permission.factoryModes, [CastDiscoveryMode.loopbackOnly]);
+      expect(
+        discovery.guidance,
+        CastDiscoveryGuidance.localNetworkUndetermined,
+      );
+    });
+
+    test('iOS granted without multicast entitlement stays loopback', () async {
+      final permission = _FakePermission(
+        isIOSValue: true,
+        capabilitiesResult: grantedNoEntitlement,
+      );
+      final discovery = build(permission);
+      addTearDown(discovery.dispose);
+
+      await discovery.start();
+
+      expect(permission.factoryModes, [CastDiscoveryMode.loopbackOnly]);
+      expect(
+        discovery.guidance,
+        CastDiscoveryGuidance.multicastEntitlementMissing,
+      );
+    });
+
+    test('iOS fully granted selects physical LAN discovery', () async {
+      final permission = _FakePermission(
+        isIOSValue: true,
+        capabilitiesResult: fullyGranted,
+      );
+      final discovery = build(permission);
+      addTearDown(discovery.dispose);
+
+      await discovery.start();
+
+      expect(permission.factoryModes, [CastDiscoveryMode.physicalLan]);
+      expect(permission.requestCalls, 1);
+      expect(discovery.guidance, CastDiscoveryGuidance.none);
+    });
+
+    test('non-iOS always uses physical LAN without touching the channel',
+        () async {
+      final permission = _FakePermission(isIOSValue: false);
+      final discovery = build(permission);
+      addTearDown(discovery.dispose);
+
+      await discovery.start();
+
+      expect(permission.factoryModes, [CastDiscoveryMode.physicalLan]);
+      expect(permission.capabilitiesCalls, 0);
+      expect(permission.requestCalls, 0);
+      expect(discovery.guidance, CastDiscoveryGuidance.none);
+    });
+
+    test('rescan re-reads capabilities but never re-triggers the prompt',
+        () async {
+      final permission = _FakePermission(
+        isIOSValue: true,
+        capabilitiesResult: fullyGranted,
+      );
+      final discovery = build(permission);
+      addTearDown(discovery.dispose);
+
+      await discovery.start();
+      await discovery.rescan();
+
+      expect(permission.requestCalls, 1);
+      expect(permission.capabilitiesCalls, 2);
+      expect(
+        permission.factoryModes,
+        [CastDiscoveryMode.physicalLan, CastDiscoveryMode.physicalLan],
+      );
+    });
+
+    test('a capabilities failure falls back to loopback and still finishes',
+        () async {
+      final permission = _FakePermission(
+        isIOSValue: true,
+        capabilitiesError: PlatformException(code: 'CAST_LAN_UNAVAILABLE'),
+      );
+      final discovery = build(permission);
+      addTearDown(discovery.dispose);
+
+      await expectLater(discovery.start(), completes);
+      expect(discovery.scanning, isFalse);
+      expect(permission.factoryModes, [CastDiscoveryMode.loopbackOnly]);
+      expect(discovery.guidance, CastDiscoveryGuidance.none);
+    });
+
+    test('a prompt delivery failure is swallowed and capabilities still gate',
+        () async {
+      final permission = _FakePermission(
+        isIOSValue: true,
+        requestError: PlatformException(code: 'PROMPT_FAILED'),
+        capabilitiesResult: fullyGranted,
+      );
+      final discovery = build(permission);
+      addTearDown(discovery.dispose);
+
+      await expectLater(discovery.start(), completes);
+      expect(permission.factoryModes, [CastDiscoveryMode.physicalLan]);
+      expect(permission.requestCalls, 1);
+    });
+
+    test('dispose during transport creation disposes the late transport',
+        () async {
+      final permission = _FakePermission(
+        isIOSValue: true,
+        capabilitiesResult: fullyGranted,
+      );
+      final created = Completer<_FakeSsdp>();
+      final discovery = CastDiscovery(
+        scanDuration: duration,
+        fetchDescription: (_) async => '',
+        permission: permission,
+        isIOS: true,
+        transportFactory: (_) => created.future,
+      );
+
+      unawaited(discovery.start());
+      // Let the scan reach the transport factory (mode resolution is sync in
+      // the fake) and park on the pending future.
+      await Future<void>.delayed(Duration.zero);
+      discovery.dispose();
+      final ssdp = _FakeSsdp();
+      created.complete(ssdp);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(ssdp.disposed, isTrue);
     });
   });
 }

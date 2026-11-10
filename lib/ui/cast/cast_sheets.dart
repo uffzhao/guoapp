@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../cast/cast_device.dart';
+import '../../cast/cast_lan_permission.dart';
 import '../../cast/cast_protocol.dart';
 import '../../cast/cast_service.dart';
 import '../../local_store.dart';
@@ -263,6 +264,16 @@ class _CastDeviceSheetState extends State<_CastDeviceSheet> {
 
   Widget _emptyView() {
     final colors = Theme.of(context).colorScheme;
+    final guidance = widget.cast.guidance;
+    final subtitle = switch (guidance) {
+      CastDiscoveryGuidance.localNetworkDenied =>
+        '本地网络权限未开启，请在系统设置中允许后重试',
+      CastDiscoveryGuidance.localNetworkUndetermined =>
+        '等待本地网络权限授权，或使用手动输入地址',
+      CastDiscoveryGuidance.multicastEntitlementMissing =>
+        '当前安装包缺少多播权限，可使用手动输入地址连接设备',
+      CastDiscoveryGuidance.none => '请确认设备已开启后重新扫描',
+    };
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -276,8 +287,9 @@ class _CastDeviceSheetState extends State<_CastDeviceSheet> {
           const Text('未发现投屏设备', style: TextStyle(fontSize: 15)),
           const SizedBox(height: 6),
           Text(
-            '请确认设备已开启后重新扫描',
+            subtitle,
             style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+            textAlign: TextAlign.center,
           ),
           const SizedBox(height: 16),
           OutlinedButton.icon(

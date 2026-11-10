@@ -377,11 +377,15 @@ String buildMSearch({
 
 /// Parses an HTTP-style SSDP datagram into a lower-cased header map.
 ///
-/// Returns `null` for datagrams that are not HTTP responses (e.g. stray
-/// multicast noise).
+/// Accepts unicast `M-SEARCH` responses (request line `HTTP/1.1 ...`) and
+/// unsolicited multicast `NOTIFY` announcements (ssdp:alive/byebye), which
+/// real renderers emit on the SSDP group. Our own outbound `M-SEARCH`
+/// requests and other stray multicast noise return `null`.
 Map<String, String>? parseSsdpHeaders(String datagram) {
   final text = datagram.trimLeft();
-  if (!text.startsWith('HTTP/')) return null;
+  final isResponse = text.startsWith('HTTP/');
+  final isNotify = text.startsWith('NOTIFY ');
+  if (!isResponse && !isNotify) return null;
   final headers = <String, String>{};
   for (final rawLine in text.split(RegExp(r'\r?\n'))) {
     final colon = rawLine.indexOf(':');

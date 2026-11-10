@@ -253,57 +253,95 @@ void main() {
       expect(phone.bindsAnyInterface, isFalse);
     });
 
-    test('default probe targets are multicast off iOS and loopback on iOS',
+    test('mode defaults select multicast+loopback or loopback-only targets',
         () {
-      final hosts =
-          defaultSsdpTargetsForPlatform().map((target) => target.host);
       expect(
-        hosts,
-        Platform.isIOS ? ['127.0.0.1'] : ['239.255.255.250'],
+        defaultSsdpTargetsForMode(CastDiscoveryMode.physicalLan)
+            .map((target) => target.host),
+        ['239.255.255.250', '127.0.0.1'],
+      );
+      expect(
+        defaultSsdpTargetsForMode(CastDiscoveryMode.loopbackOnly)
+            .map((target) => target.host),
+        ['127.0.0.1'],
       );
     });
 
-    test('multicast probes are emitted on the live primary socket', () async {
+    test(
+        'physical mode joins the multicast group and probes both targets on '
+        'the live primary socket', () async {
       final socket = _RecordingSsdpSocket();
       final transport = await IoCastSsdpTransport.create(
         socket: socket,
         events: const Stream<RawSocketEvent>.empty(),
-        enableLinkLocalMulticast: true,
-        targets: const [
-          SsdpTarget('127.0.0.1', 19001),
-          SsdpTarget('239.255.255.250', 1900),
-        ],
+        mode: CastDiscoveryMode.physicalLan,
       );
       addTearDown(transport.dispose);
+
+      expect(transport.mode, CastDiscoveryMode.physicalLan);
+      expect(transport.bindsAnyInterface, isTrue);
+      // Defaults come from the mode: multicast group plus loopback virtual TV.
+      expect(
+        transport.targets.map((target) => target.host),
+        ['239.255.255.250', '127.0.0.1'],
+      );
+      // Group membership is required to receive unsolicited SSDP NOTIFY.
+      expect(socket.joins.map((group) => group.address), [
+        '239.255.255.250',
+      ]);
 
       transport.search();
 
-      // The multicast query must share the primary socket so unicast SSDP
-      // replies can arrive during the whole scan window (no throwaway socket
-      // closed before the TV answers).
+      // Both probes must share the primary socket so unicast SSDP replies can
+      // arrive during the whole scan window (no throwaway socket closed
+      // before the TV answers).
       expect(
         socket.sends.map((send) => send.address.address),
-        ['127.0.0.1', '239.255.255.250'],
+        ['239.255.255.250', '127.0.0.1'],
       );
     });
 
-    test('loopback-only mode never emits multicast probes', () async {
+    test('loopback mode never joins the group nor emits multicast probes',
+        () async {
       final socket = _RecordingSsdpSocket();
       final transport = await IoCastSsdpTransport.create(
         socket: socket,
         events: const Stream<RawSocketEvent>.empty(),
-        enableLinkLocalMulticast: false,
+        mode: CastDiscoveryMode.loopbackOnly,
         targets: const [
           SsdpTarget('127.0.0.1', 19001),
           SsdpTarget('239.255.255.250', 1900),
         ],
       );
       addTearDown(transport.dispose);
+
+      expect(transport.mode, CastDiscoveryMode.loopbackOnly);
+      expect(transport.bindsAnyInterface, isFalse);
+      expect(socket.joins, isEmpty);
 
       transport.search();
 
       expect(socket.sends, hasLength(1));
       expect(socket.sends.single.address.address, '127.0.0.1');
+    });
+
+    test('a failed joinMulticast does not break physical discovery',
+        () async {
+      final socket = _RecordingSsdpSocket(joinError: StateError('denied'));
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        mode: CastDiscoveryMode.physicalLan,
+      );
+      addTearDown(transport.dispose);
+
+      // M-SEARCH unicast replies still work without group membership.
+      expect(transport, isNotNull);
+      transport.search();
+      expect(
+        socket.sends.map((send) => send.address.address),
+        ['239.255.255.250', '127.0.0.1'],
+      );
     });
 
     test('forwards socket stream errors onto the reply stream', () async {
@@ -412,7 +450,11 @@ void main() {
 /// Records every datagram written by the transport so tests can assert which
 /// destination the SSDP probes use without sending real multicast packets.
 class _RecordingSsdpSocket implements RawDatagramSocket {
+  _RecordingSsdpSocket({this.joinError});
+
+  final Object? joinError;
   final List<({InternetAddress address, int port})> sends = [];
+  final List<InternetAddress> joins = [];
 
   @override
   int get port => 41900;
@@ -421,6 +463,13 @@ class _RecordingSsdpSocket implements RawDatagramSocket {
   int send(List<int> buffer, InternetAddress address, int port) {
     sends.add((address: address, port: port));
     return buffer.length;
+  }
+
+  @override
+  void joinMulticast(InternetAddress group, [NetworkInterface? interface]) {
+    joins.add(group);
+    final error = joinError;
+    if (error != null) throw error;
   }
 
   @override

@@ -23,6 +23,9 @@ class _FakeSsdp implements CastSsdpTransport {
   Stream<SsdpReply> get replies => controller.stream;
 
   @override
+  CastDiscoveryMode get mode => CastDiscoveryMode.physicalLan;
+
+  @override
   void search({String st = mediaRendererDeviceType, int mx = 2}) =>
       searches++;
 
