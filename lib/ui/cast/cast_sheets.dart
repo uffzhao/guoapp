@@ -271,7 +271,7 @@ class _CastDeviceSheetState extends State<_CastDeviceSheet> {
       CastDiscoveryGuidance.localNetworkUndetermined =>
         '等待本地网络权限授权，或使用手动输入地址',
       CastDiscoveryGuidance.multicastEntitlementMissing =>
-        '当前安装包缺少多播权限，可使用手动输入地址连接设备',
+        '未获多播授权，已自动单播搜索同网段设备，也可手动输入地址',
       CastDiscoveryGuidance.none => '请确认设备已开启后重新扫描',
     };
     return Center(

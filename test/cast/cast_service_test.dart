@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:duanju_app/cast/cast_device.dart';
 import 'package:duanju_app/cast/cast_discovery.dart';
@@ -1047,7 +1048,25 @@ void main() {
       await service.stopScan();
       expect(service.scanning, isFalse);
 
-      final connected = await connect(service);
+      // Reserve a loopback port and release it so the renderer is guaranteed
+      // refused: a fixed 18080 would collide with the gitignored Mac fake TV
+      // harness and make the "refused" assertion environment-dependent.
+      final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final deadPort = probe.port;
+      await probe.close(force: true);
+      final deadDevice = CastDevice(
+        usn: 'uuid:dead::urn:schemas-upnp-org:device:MediaRenderer:1',
+        udn: 'uuid:dead',
+        friendlyName: '离线电视',
+        location: Uri.parse('http://127.0.0.1:$deadPort/description.xml'),
+        baseUrl: Uri.parse('http://127.0.0.1:$deadPort'),
+        avTransportControlUrl:
+            Uri.parse('http://127.0.0.1:$deadPort/control/avtransport'),
+        renderingControlUrl:
+            Uri.parse('http://127.0.0.1:$deadPort/control/rendering'),
+      );
+
+      final connected = await connect(service, device: deadDevice);
       expect(connected, isFalse);
       expect(service.status, CastStatus.error);
       expect(service.errorMessage, isNotEmpty);

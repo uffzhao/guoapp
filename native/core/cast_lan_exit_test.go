@@ -383,37 +383,195 @@ func mustMarshalNativeInput(t *testing.T, input nativeInput) string {
 	return string(raw)
 }
 
+func TestPickCastLanIPv4Ranking(t *testing.T) {
+	// 真机布局（TR-20.5）：虚拟接口的 192.168.50.21 枚举在 en0 之前，
+	// 排名仍必须选中真实 Wi-Fi 地址 10.3.71.144。
+	deviceLayout := []castLanIface{
+		{Name: "utun4", IPs: []net.IP{net.ParseIP("192.168.50.21")}},
+		{Name: "en0", IPs: []net.IP{net.ParseIP("10.3.71.144")}},
+		{Name: "pdp_ip0", IPs: []net.IP{net.ParseIP("100.64.10.2")}},
+	}
+	if got := pickCastLanIPv4(deviceLayout); got == nil || got.String() != "10.3.71.144" {
+		t.Fatalf("device layout picked %v, want 10.3.71.144", got)
+	}
+
+	// 物理接口上的 loopback / link-local 地址被跳过。
+	if got := pickCastLanIPv4([]castLanIface{{
+		Name: "en0",
+		IPs: []net.IP{
+			net.ParseIP("127.0.0.1"),
+			net.ParseIP("169.254.17.9"),
+			net.ParseIP("192.168.8.31"),
+		},
+	}}); got == nil || got.String() != "192.168.8.31" {
+		t.Fatalf("usable filter picked %v, want 192.168.8.31", got)
+	}
+
+	// Android：wlan0/eth0 优先于蜂窝与隧道接口。
+	androidLayout := []castLanIface{
+		{Name: "rmnet_data0", IPs: []net.IP{net.ParseIP("10.0.0.9")}},
+		{Name: "wlan0", IPs: []net.IP{net.ParseIP("192.168.1.7")}},
+		{Name: "tun0", IPs: []net.IP{net.ParseIP("172.16.4.4")}},
+	}
+	if got := pickCastLanIPv4(androidLayout); got == nil || got.String() != "192.168.1.7" {
+		t.Fatalf("android layout picked %v, want 192.168.1.7", got)
+	}
+	if got := pickCastLanIPv4([]castLanIface{
+		{Name: "eth0", IPs: []net.IP{net.ParseIP("192.168.2.18")}},
+		{Name: "pdp_ip0", IPs: []net.IP{net.ParseIP("10.1.1.1")}},
+	}); got == nil || got.String() != "192.168.2.18" {
+		t.Fatalf("ethernet layout picked %v, want 192.168.2.18", got)
+	}
+
+	// 同一物理接口上公网地址与私网地址并存：RFC1918 优先。
+	if got := pickCastLanIPv4([]castLanIface{{
+		Name: "en0",
+		IPs:  []net.IP{net.ParseIP("203.0.113.7"), net.ParseIP("192.168.1.2")},
+	}}); got == nil || got.String() != "192.168.1.2" {
+		t.Fatalf("private preference picked %v, want 192.168.1.2", got)
+	}
+
+	// 没有物理档接口时，未知但可用的接口仍是第二档候选。
+	if got := pickCastLanIPv4([]castLanIface{
+		{Name: "custom0", IPs: []net.IP{net.ParseIP("10.44.2.9")}},
+	}); got == nil || got.String() != "10.44.2.9" {
+		t.Fatalf("tier-two fallback picked %v, want 10.44.2.9", got)
+	}
+
+	// 全部为虚拟/环回接口或地址列表为空时返回 nil。
+	if got := pickCastLanIPv4([]castLanIface{
+		{Name: "utun0", IPs: []net.IP{net.ParseIP("192.168.50.21")}},
+		{Name: "awdl0", IPs: []net.IP{net.ParseIP("169.254.5.5")}},
+		{Name: "lo0", IPs: []net.IP{net.ParseIP("127.0.0.1")}},
+		{Name: "en0", IPs: nil},
+	}); got != nil {
+		t.Fatalf("denied-only layout picked %v, want nil", got)
+	}
+	if got := pickCastLanIPv4(nil); got != nil {
+		t.Fatalf("empty layout picked %v, want nil", got)
+	}
+
+	// 同档同类候选保持 OS 枚举顺序。
+	ordered := []castLanIface{
+		{Name: "en0", IPs: []net.IP{net.ParseIP("192.168.1.10")}},
+		{Name: "en1", IPs: []net.IP{net.ParseIP("192.168.1.11")}},
+	}
+	if got := pickCastLanIPv4(ordered); got == nil || got.String() != "192.168.1.10" {
+		t.Fatalf("order tie picked %v, want 192.168.1.10", got)
+	}
+
+	// 第二档公网地址（非物理接口上的公网 IPv4）走 tier2Public 兜底。
+	if got := pickCastLanIPv4([]castLanIface{
+		{Name: "custom0", IPs: []net.IP{net.ParseIP("203.0.113.9")}},
+	}); got == nil || got.String() != "203.0.113.9" {
+		t.Fatalf("tier2 public fallback picked %v, want 203.0.113.9", got)
+	}
+}
+
+func TestCastLanPrivateIPv4Classification(t *testing.T) {
+	// RFC1918 三个私网段均判 true。
+	for _, ip := range []string{"10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.1"} {
+		if !castLanPrivateIPv4(net.ParseIP(ip)) {
+			t.Fatalf("%s should be private", ip)
+		}
+	}
+	// 公网地址判 false。
+	for _, ip := range []string{"8.8.8.8", "203.0.113.1", "172.32.0.1"} {
+		if castLanPrivateIPv4(net.ParseIP(ip)) {
+			t.Fatalf("%s should not be private", ip)
+		}
+	}
+	// IPv6 地址 To4() 为 nil，判 false。
+	if castLanPrivateIPv4(net.ParseIP("fe80::1")) {
+		t.Fatal("ipv6 link-local should not be classified as private ipv4")
+	}
+}
+
 func TestCastLanAdvertiseHostSelection(t *testing.T) {
-	// 存在非 loopback IPv4 时取首个。
-	original := castLanInterfaceAddrs
-	defer func() { castLanInterfaceAddrs = original }()
-	castLanInterfaceAddrs = func() ([]net.Addr, error) {
-		return []net.Addr{
-			&net.IPNet{IP: net.ParseIP("127.0.0.1")},
-			&net.IPNet{IP: net.ParseIP("::1")},
-			&net.IPNet{IP: net.ParseIP("192.168.7.21")},
-			&net.IPNet{IP: net.ParseIP("fe80::1")},
-		}, nil
+	originalRoute := castLanRouteIPv4
+	originalList := castLanListIfaces
+	defer func() {
+		castLanRouteIPv4 = originalRoute
+		castLanListIfaces = originalList
+	}()
+
+	deviceLayout := []castLanIface{
+		{Name: "utun4", IPs: []net.IP{net.ParseIP("192.168.50.21")}},
+		{Name: "en0", IPs: []net.IP{net.ParseIP("10.3.71.144")}},
 	}
-	if host := castLanAdvertiseHost(); host != "192.168.7.21" {
-		t.Fatalf("advertise host=%q want 192.168.7.21", host)
+
+	// 路由源存在时优先于一切枚举结果（系统路由表的真实选路，免疫枚举顺序）。
+	castLanRouteIPv4 = func() (net.IP, bool) { return net.ParseIP("10.3.71.144"), true }
+	castLanListIfaces = func() ([]castLanIface, error) { return deviceLayout, nil }
+	if host := castLanAdvertiseHost(); host != "10.3.71.144" {
+		t.Fatalf("route source host=%q want 10.3.71.144", host)
 	}
-	// 只有 loopback 时回退 127.0.0.1，保证出口 URL 始终可构造。
-	castLanInterfaceAddrs = func() ([]net.Addr, error) {
-		return []net.Addr{&net.IPNet{IP: net.ParseIP("127.0.0.1")}}, nil
+
+	// 路由探测不可用 → 接口排名兜底，虚拟接口排在前面也选中 en0。
+	castLanRouteIPv4 = func() (net.IP, bool) { return nil, false }
+	if host := castLanAdvertiseHost(); host != "10.3.71.144" {
+		t.Fatalf("ranked host=%q want 10.3.71.144", host)
+	}
+
+	// 枚举报错且无路由源 → 127.0.0.1 兜底，保证出口 URL 始终可构造。
+	castLanListIfaces = func() ([]castLanIface, error) {
+		return nil, errors.New("iface enumeration denied")
 	}
 	if host := castLanAdvertiseHost(); host != "127.0.0.1" {
-		t.Fatalf("fallback host=%q want 127.0.0.1", host)
+		t.Fatalf("error fallback host=%q want 127.0.0.1", host)
+	}
+
+	// 只有 loopback 接口 → 127.0.0.1 兜底。
+	castLanListIfaces = func() ([]castLanIface, error) {
+		return []castLanIface{{Name: "lo0", IPs: []net.IP{net.ParseIP("127.0.0.1")}}}, nil
+	}
+	if host := castLanAdvertiseHost(); host != "127.0.0.1" {
+		t.Fatalf("loopback-only host=%q want 127.0.0.1", host)
+	}
+
+	// 路由源返回 loopback 等不可用地址时视为无效，继续走排名兜底。
+	castLanRouteIPv4 = func() (net.IP, bool) { return net.ParseIP("127.0.0.1"), true }
+	castLanListIfaces = func() ([]castLanIface, error) { return deviceLayout, nil }
+	if host := castLanAdvertiseHost(); host != "10.3.71.144" {
+		t.Fatalf("invalid route source host=%q want 10.3.71.144", host)
+	}
+}
+
+func TestCastLanDefaultSeamsSmoke(t *testing.T) {
+	// 宿主环境冒烟：默认接缝不 panic；路由源要么给出可用 IPv4，要么明确 false。
+	if ip, ok := defaultCastLanRouteIPv4(); ok {
+		if ip.To4() == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+			t.Fatalf("default route source returned unusable ip=%v", ip)
+		}
+	}
+	ifaces, err := defaultCastLanListIfaces()
+	if err != nil {
+		t.Fatalf("default interface lister error: %v", err)
+	}
+	for _, iface := range ifaces {
+		if iface.Name == "" || len(iface.IPs) == 0 {
+			t.Fatalf("default lister returned empty entry: %+v", iface)
+		}
+		for _, ip := range iface.IPs {
+			if ip.To4() == nil {
+				t.Fatalf("default lister returned non-IPv4 address %v on %s", ip, iface.Name)
+			}
+		}
 	}
 }
 
 func TestNativeCastLanExitDispatchAndTokenGate(t *testing.T) {
-	// 宿主沙箱禁止自连局域网 IP（实测 EOF）；主机侧用 loopback 通告地址验证
+	// 宿主沙箱禁止自连局域网 IP（实测 EOF）；主机侧固定 loopback 通告地址验证
 	// 令牌门禁与 FFI 信封，0.0.0.0 监听的真实电视回连留待真机（TR-10.2）。
-	originalAddrs := castLanInterfaceAddrs
-	defer func() { castLanInterfaceAddrs = originalAddrs }()
-	castLanInterfaceAddrs = func() ([]net.Addr, error) {
-		return []net.Addr{&net.IPNet{IP: net.ParseIP("127.0.0.1")}}, nil
+	originalRoute := castLanRouteIPv4
+	originalList := castLanListIfaces
+	defer func() {
+		castLanRouteIPv4 = originalRoute
+		castLanListIfaces = originalList
+	}()
+	castLanRouteIPv4 = func() (net.IP, bool) { return nil, false }
+	castLanListIfaces = func() ([]castLanIface, error) {
+		return []castLanIface{{Name: "lo0", IPs: []net.IP{net.ParseIP("127.0.0.1")}}}, nil
 	}
 	// NativeRequest 走全局 engine，先经 initialize 建立（幂等）。
 	initRaw := NativeRequest(mustMarshalNativeInput(t, nativeInput{Action: "initialize", Directory: t.TempDir()}))

@@ -498,7 +498,8 @@ void main() {
       );
     });
 
-    test('iOS granted without multicast entitlement stays loopback', () async {
+    test('iOS granted without multicast entitlement uses unicast sweep',
+        () async {
       final permission = _FakePermission(
         isIOSValue: true,
         capabilitiesResult: grantedNoEntitlement,
@@ -508,7 +509,12 @@ void main() {
 
       await discovery.start();
 
-      expect(permission.factoryModes, [CastDiscoveryMode.loopbackOnly]);
+      // Local Network is granted: unicast subnet sweep works without the
+      // Apple-reviewed Multicast Networking entitlement.
+      expect(
+        permission.factoryModes,
+        [CastDiscoveryMode.physicalLanUnicast],
+      );
       expect(
         discovery.guidance,
         CastDiscoveryGuidance.multicastEntitlementMissing,
@@ -619,6 +625,32 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       expect(ssdp.disposed, isTrue);
+    });
+
+    test(
+        'the default transport factory creates a real loopback transport when '
+        'the permission gates deny physical discovery', () async {
+      // Covers the production IoCastSsdpTransport.create seam: denied gates
+      // resolve to loopback-only, so the real socket binds 127.0.0.1 without
+      // a multicast join or a subnet sweep (hermetic on the host).
+      final permission = _FakePermission(
+        isIOSValue: true,
+        capabilitiesResult: const CastLanCapabilities(
+          multicastEntitlement: false,
+          localNetwork: CastLocalNetworkStatus.denied,
+        ),
+      );
+      final discovery = CastDiscovery(
+        scanDuration: duration,
+        fetchDescription: (_) async => '',
+        permission: permission,
+        isIOS: true,
+      );
+      addTearDown(discovery.dispose);
+
+      await expectLater(discovery.start(), completes);
+      expect(discovery.scanning, isFalse);
+      expect(discovery.devices, isEmpty);
     });
   });
 }

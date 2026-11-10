@@ -275,6 +275,7 @@ void main() {
         socket: socket,
         events: const Stream<RawSocketEvent>.empty(),
         mode: CastDiscoveryMode.physicalLan,
+        sweepHosts: const [],
       );
       addTearDown(transport.dispose);
 
@@ -332,6 +333,7 @@ void main() {
         socket: socket,
         events: const Stream<RawSocketEvent>.empty(),
         mode: CastDiscoveryMode.physicalLan,
+        sweepHosts: const [],
       );
       addTearDown(transport.dispose);
 
@@ -342,6 +344,236 @@ void main() {
         socket.sends.map((send) => send.address.address),
         ['239.255.255.250', '127.0.0.1'],
       );
+    });
+
+    test(
+        'unicast-sweep mode binds all interfaces, never joins the multicast '
+        'group, and probes every subnet host on port 1900 plus loopback',
+        () async {
+      final socket = _RecordingSsdpSocket();
+      const sweepHosts = ['192.168.1.10', '192.168.1.11', '192.168.1.12'];
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        mode: CastDiscoveryMode.physicalLanUnicast,
+        sweepHosts: sweepHosts,
+        sweepRepeatDelay: const Duration(seconds: 30),
+      );
+      addTearDown(transport.dispose);
+
+      expect(transport.mode, CastDiscoveryMode.physicalLanUnicast);
+      expect(transport.bindsAnyInterface, isTrue);
+      expect(transport.enableLinkLocalMulticast, isFalse);
+      expect(transport.sweepsSubnet, isTrue);
+      // No multicast group membership without the Apple entitlement.
+      expect(socket.joins, isEmpty);
+      // The fixed target list keeps only the on-device loopback TV.
+      expect(
+        transport.targets.map((target) => target.host),
+        ['127.0.0.1'],
+      );
+
+      transport.search();
+
+      final destinations = socket.sends
+          .map((send) => '${send.address.address}:${send.port}')
+          .toList();
+      // Loopback virtual TV plus a unicast M-SEARCH for every sweep host;
+      // nothing is sent to the SSDP multicast group.
+      expect(destinations, hasLength(4));
+      expect(destinations.first, '127.0.0.1:19001');
+      for (final host in sweepHosts) {
+        expect(destinations, contains('$host:1900'));
+      }
+      expect(
+        destinations,
+        isNot(contains('239.255.255.250:1900')),
+      );
+      // Every datagram is a well-formed unicast M-SEARCH.
+      final messages = socket.sentBodies;
+      expect(messages.every((m) => m.startsWith('M-SEARCH * HTTP/1.1')), isTrue);
+      expect(
+        messages.where((m) => m.contains('ST: $mediaRendererDeviceType')),
+        hasLength(4),
+      );
+    });
+
+    test('multicast mode keeps group probes while also sweeping the subnet',
+        () async {
+      final socket = _RecordingSsdpSocket();
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        mode: CastDiscoveryMode.physicalLan,
+        sweepHosts: const ['192.168.1.20'],
+        sweepRepeatDelay: const Duration(seconds: 30),
+      );
+      addTearDown(transport.dispose);
+
+      expect(socket.joins.map((group) => group.address), [
+        '239.255.255.250',
+      ]);
+
+      transport.search();
+
+      expect(
+        socket.sends.map((send) => '${send.address.address}:${send.port}'),
+        [
+          '239.255.255.250:1900',
+          '127.0.0.1:19001',
+          '192.168.1.20:1900',
+        ],
+      );
+    });
+
+    test('a second sweep round re-probes subnet hosts after the repeat delay',
+        () async {
+      final socket = _RecordingSsdpSocket();
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        mode: CastDiscoveryMode.physicalLanUnicast,
+        sweepHosts: const ['192.168.1.30', '192.168.1.31'],
+        sweepRepeatDelay: const Duration(milliseconds: 30),
+      );
+      addTearDown(transport.dispose);
+
+      transport.search();
+      expect(socket.sends, hasLength(3));
+
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+
+      // The fixed loopback probe is sent once; only sweep hosts repeat.
+      expect(socket.sends, hasLength(5));
+      expect(
+        socket.sends
+            .where((send) => send.address.address == '192.168.1.30')
+            .length,
+        2,
+      );
+    });
+
+    test('dispose cancels the pending repeat sweep', () async {
+      final socket = _RecordingSsdpSocket();
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        mode: CastDiscoveryMode.physicalLanUnicast,
+        sweepHosts: const ['192.168.1.40'],
+        sweepRepeatDelay: const Duration(milliseconds: 30),
+      );
+
+      transport.search();
+      final countAfterFirstRound = socket.sends.length;
+      await transport.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(socket.sends, hasLength(countAfterFirstRound));
+    });
+
+    test('loopback mode never sweeps even when sweep hosts are supplied',
+        () async {
+      final socket = _RecordingSsdpSocket();
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        mode: CastDiscoveryMode.loopbackOnly,
+        sweepHosts: const ['192.168.1.50'],
+      );
+      addTearDown(transport.dispose);
+
+      expect(transport.sweepsSubnet, isFalse);
+      transport.search();
+
+      expect(socket.sends.single.address.address, '127.0.0.1');
+      expect(socket.joins, isEmpty);
+    });
+
+    test('a failing LAN address provider degrades to no sweep without throwing',
+        () async {
+      final socket = _RecordingSsdpSocket();
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        mode: CastDiscoveryMode.physicalLanUnicast,
+        lanProvider: () async => throw StateError('iface denied'),
+      );
+      addTearDown(transport.dispose);
+
+      expect(transport.sweepsSubnet, isFalse);
+      expect(transport.search, returnsNormally);
+      expect(socket.sends.single.address.address, '127.0.0.1');
+    });
+
+    test(
+        'default provider resolves a conservative /24 sweep for a home LAN '
+        'address', () async {
+      final socket = _RecordingSsdpSocket();
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        mode: CastDiscoveryMode.physicalLanUnicast,
+        lanProvider: () async => InternetAddress('192.168.1.7'),
+        sweepRepeatDelay: const Duration(seconds: 30),
+      );
+      addTearDown(transport.dispose);
+
+      expect(transport.sweepHostCount, 253);
+      transport.search();
+      // 253 unicast sweep probes plus the loopback virtual-TV probe.
+      expect(socket.sends, hasLength(254));
+      expect(
+        socket.sends.map((send) => send.port).toSet(),
+        {1900, 19001},
+      );
+    });
+
+    test(
+        'adaptive sweep expands 10/8 office addresses to /22 and reaches the '
+        'adjacent /24 block', () async {
+      final socket = _RecordingSsdpSocket();
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        mode: CastDiscoveryMode.physicalLanUnicast,
+        // Phone 10.3.71.242, Mac fake TV 10.3.70.52 on the real office /22.
+        lanProvider: () async => InternetAddress('10.3.71.242'),
+        sweepRepeatDelay: const Duration(seconds: 30),
+      );
+      addTearDown(transport.dispose);
+
+      // 1022 usable /22 hosts minus the phone itself.
+      expect(transport.sweepHostCount, 1021);
+      transport.search();
+      // 1021 unicast sweep probes plus the loopback virtual-TV probe.
+      expect(socket.sends, hasLength(1022));
+      expect(
+        socket.sends.map((send) => '${send.address.address}:${send.port}'),
+        contains('10.3.70.52:1900'),
+      );
+      // Nothing is ever sent to the SSDP multicast group without entitlement.
+      expect(
+        socket.sends.map((send) => send.address.address),
+        isNot(contains('239.255.255.250')),
+      );
+    });
+
+    test('an injected prefix provider overrides the adaptive office policy',
+        () async {
+      final socket = _RecordingSsdpSocket();
+      final transport = await IoCastSsdpTransport.create(
+        socket: socket,
+        events: const Stream<RawSocketEvent>.empty(),
+        mode: CastDiscoveryMode.physicalLanUnicast,
+        lanProvider: () async => InternetAddress('10.3.71.242'),
+        // Deterministic test seam: force the classic /24 even for 10/8.
+        sweepPrefixProvider: (_) => 24,
+        sweepRepeatDelay: const Duration(seconds: 30),
+      );
+      addTearDown(transport.dispose);
+
+      expect(transport.sweepHostCount, 253);
+      expect(transport.sweepsSubnet, isTrue);
     });
 
     test('forwards socket stream errors onto the reply stream', () async {
@@ -380,6 +612,15 @@ void main() {
         'and disposes', () async {
       final discovery = CastDiscovery(
         scanDuration: const Duration(milliseconds: 60),
+        // Hermetic seam: the real platform socket is still bound and closed,
+        // but no probe reaches ambient LAN renderers (the gitignored Mac fake
+        // TV harness answers host sweeps and would otherwise make this test
+        // environment-dependent).
+        transportFactory: (mode) => IoCastSsdpTransport.create(
+          mode: mode,
+          targets: const [],
+          sweepHosts: const [],
+        ),
       );
       // No renderer answers the host probes, so the scan ends empty and
       // disposing releases the owned socket and HTTP client.
@@ -454,6 +695,7 @@ class _RecordingSsdpSocket implements RawDatagramSocket {
 
   final Object? joinError;
   final List<({InternetAddress address, int port})> sends = [];
+  final List<String> sentBodies = [];
   final List<InternetAddress> joins = [];
 
   @override
@@ -462,6 +704,7 @@ class _RecordingSsdpSocket implements RawDatagramSocket {
   @override
   int send(List<int> buffer, InternetAddress address, int port) {
     sends.add((address: address, port: port));
+    sentBodies.add(utf8.decode(buffer));
     return buffer.length;
   }
 

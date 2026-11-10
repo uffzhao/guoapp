@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,10 +26,153 @@ const castLanBindAddr = "0.0.0.0:0"
 
 // 以下包级变量是系统外部依赖的测试接缝（生产默认值不可变）。
 var (
-	castLanInterfaceAddrs = net.InterfaceAddrs
-	castLanRandRead       = rand.Read
-	castLanDefaultBind    = castLanBindAddr
+	castLanListIfaces  = defaultCastLanListIfaces
+	castLanRouteIPv4   = defaultCastLanRouteIPv4
+	castLanRandRead    = rand.Read
+	castLanDefaultBind = castLanBindAddr
 )
+
+// castLanIface 是参与投屏源地址选择的网络接口快照（名称 + IPv4 列表）。
+type castLanIface struct {
+	Name string
+	IPs  []net.IP
+}
+
+// castLanPhysicalIfaceName 匹配物理 Wi-Fi/有线接口：Apple 平台 en0..enN，
+// Android wlan0.. / eth0..。
+var castLanPhysicalIfaceName = regexp.MustCompile(`^(?:en|wlan|eth)\d+$`)
+
+// castLanDeniedIfacePrefixes 是虚拟/隧道/蜂窝/热点接口的名称前缀，这些接口
+// 上的地址对同 Wi-Fi 电视不可达，绝不能作为投屏源地址。
+var castLanDeniedIfacePrefixes = []string{
+	"lo", "utun", "tun", "tap", "ppp", "pdp_ip", "awdl", "llw",
+	"bridge", "ap", "rmnet", "dummy", "vlan", "anpi", "stf", "gif",
+	"p2p", "vmenet",
+}
+
+// defaultCastLanListIfaces 枚举当前 UP、非 loopback 且至少携带一个 IPv4 的
+// 网络接口。单个接口取址失败时跳过，不影响其余接口。
+func defaultCastLanListIfaces() ([]castLanIface, error) {
+	nics, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]castLanIface, 0, len(nics))
+	for _, nic := range nics {
+		if nic.Flags&net.FlagUp == 0 || nic.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := nic.Addrs()
+		if err != nil {
+			continue
+		}
+		ips := make([]net.IP, 0, len(addrs))
+		for _, addr := range addrs {
+			if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP.To4() != nil {
+				ips = append(ips, ipNet.IP.To4())
+			}
+		}
+		if len(ips) > 0 {
+			out = append(out, castLanIface{Name: nic.Name, IPs: ips})
+		}
+	}
+	return out, nil
+}
+
+// defaultCastLanRouteIPv4 返回系统默认路由对外通信时实际选用的 IPv4 源地址。
+// UDP "拨号"只做路由查表、不发送任何报文，因此不依赖网络可达性，也不触发
+// 局域网隐私授权；无路由或沙箱拒绝时返回 ok=false。
+func defaultCastLanRouteIPv4() (net.IP, bool) {
+	conn, err := net.Dial("udp4", "198.41.0.4:53")
+	if err != nil {
+		return nil, false
+	}
+	defer conn.Close()
+	udp, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok || !castLanUsableIPv4(udp.IP) {
+		return nil, false
+	}
+	return udp.IP.To4(), true
+}
+
+func castLanUsableIPv4(ip net.IP) bool {
+	v4 := ip.To4()
+	return v4 != nil &&
+		!v4.IsLoopback() &&
+		!v4.IsLinkLocalUnicast() &&
+		!v4.IsMulticast() &&
+		!v4.IsUnspecified()
+}
+
+// castLanPrivateIPv4 判断是否为 RFC1918 私网地址（10/8、172.16/12、192.168/16）。
+func castLanPrivateIPv4(ip net.IP) bool {
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	switch {
+	case v4[0] == 10:
+		return true
+	case v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31:
+		return true
+	case v4[0] == 192 && v4[1] == 168:
+		return true
+	default:
+		return false
+	}
+}
+
+func castLanDeniedIface(name string) bool {
+	for _, prefix := range castLanDeniedIfacePrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// pickCastLanIPv4 与 Dart 侧 selectPreferredLanIPv4 保持同一策略：物理
+// Wi-Fi/有线接口优先于未知接口，同档内 RFC1918 私网优先于公网，同档同类
+// 保持 OS 枚举顺序；没有任何可用地址时返回 nil。
+func pickCastLanIPv4(ifaces []castLanIface) net.IP {
+	var tier1Private, tier1Public, tier2Private, tier2Public net.IP
+	for _, iface := range ifaces {
+		if castLanDeniedIface(iface.Name) {
+			continue
+		}
+		physical := castLanPhysicalIfaceName.MatchString(iface.Name)
+		for _, ip := range iface.IPs {
+			if !castLanUsableIPv4(ip) {
+				continue
+			}
+			private := castLanPrivateIPv4(ip)
+			switch {
+			case physical && private:
+				if tier1Private == nil {
+					tier1Private = ip
+				}
+			case physical:
+				if tier1Public == nil {
+					tier1Public = ip
+				}
+			case private:
+				if tier2Private == nil {
+					tier2Private = ip
+				}
+			default:
+				if tier2Public == nil {
+					tier2Public = ip
+				}
+			}
+		}
+	}
+	for _, candidate := range []net.IP{tier1Private, tier1Public, tier2Private, tier2Public} {
+		if candidate != nil {
+			return candidate.To4()
+		}
+	}
+	return nil
+}
 
 type castLanGrant struct {
 	target  *url.URL
@@ -193,14 +337,17 @@ func (exit *castLanExit) serve(writer http.ResponseWriter, request *http.Request
 	grant.proxy.ServeHTTP(writer, request)
 }
 
-// castLanAdvertiseHost 返回首个非 loopback 的 IPv4 地址供电视回连；
-// 没有可用局域网地址时回退 127.0.0.1，保证 URL 始终可构造。
+// castLanAdvertiseHost 返回电视回连所用的手机源地址。选择顺序：
+// ① 系统路由表实际选路的源地址（UDP 探测不发报文，免疫接口枚举顺序，
+// 真机上虚拟隧道地址可能排在 Wi-Fi 前面）；② 接口排名（物理 Wi-Fi/有线
+// 优先、RFC1918 优先）；③ 127.0.0.1 兜底，保证 URL 始终可构造。
 func castLanAdvertiseHost() string {
-	if addrs, err := castLanInterfaceAddrs(); err == nil {
-		for _, addr := range addrs {
-			if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP.To4() != nil && !ipNet.IP.IsLoopback() {
-				return ipNet.IP.String()
-			}
+	if ip, ok := castLanRouteIPv4(); ok && castLanUsableIPv4(ip) {
+		return ip.String()
+	}
+	if ifaces, err := castLanListIfaces(); err == nil {
+		if ip := pickCastLanIPv4(ifaces); ip != nil {
+			return ip.String()
 		}
 	}
 	return "127.0.0.1"

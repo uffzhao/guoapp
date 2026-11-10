@@ -465,6 +465,32 @@
 
 ---
 
+## [x] Task 20: 无多播授权的局域网单播清扫发现（用户问题 1，Round 26 完成代码交付，真机 TR-20.5 留 Task 19）
+- **Priority**: high
+- **Depends On**: Task 15（physicalLan 模式与权限门控）
+- **动机**: Task 14/15 已交付多播发现，但 iOS 上 `selectDiscoveryMode` 在缺少 Apple Multicast entitlement 时直接回退 loopbackOnly——真实电视永远不会被发现，而门户审批是外部阻塞。关键事实：**单播 UDP M-SEARCH 只需要本地网络隐私授权（系统弹窗），不需要 multicast entitlement**。对手机所在 /24 子网的 1900 端口做单播清扫，可在无审批状态下发现真实 DLNA 设备；办公网实测多播被 IGMP 隔离时单播清扫同样有效。
+- **Description**:
+  - `lib/cast/cast_discovery.dart`：新增 `CastDiscoveryMode.physicalLanUnicast`（绑 anyIPv4、不 joinMulticast、单播清扫本机 /24 的 1900 端口 + 保留 loopback 探测）；新增纯函数 `ipv4Slash24Hosts(InternetAddress)`（/24 枚举、排除自身/网络地址/广播地址、非 IPv4 返空）与可注入的 `LanIPv4Provider`（默认实现走 `NetworkInterface.list`，跳过 loopback/link-local）。
+  - `selectDiscoveryMode` 新真值表：iOS 本地网络 granted 但无 entitlement → `physicalLanUnicast`；denied/undetermined → loopbackOnly；双门禁通过 → physicalLan；非 iOS 恒 physicalLan（多播 + 清扫双保险）。
+  - `IoCastSsdpTransport`：physical 两模式均绑 `0.0.0.0`；joinMulticast 仅 physicalLan；`search()` 对清扫主机逐发单播 M-SEARCH（失败逐台吞掉），1.2s 后第二轮清扫（Timer，dispose 可靠取消）；`bindsAnyInterface` 对两种 physical 模式均为 true。
+  - 空态文案：`multicastEntitlementMissing` 引导改为「已自动单播搜索同网段设备，也可手动输入地址」。
+  - 验证夹具（gitignored `build/verify/cast-lan-faketv/`）：Mac 上 Python 标准库假 DLNA DMR（SSDP 1900 应答 + description.xml + AVTransport/RenderingControl SOAP + 对手机 LAN 出口 token URL 的 Range 拉取日志），供 iPhone 真机做物理局域网端到端验收，补 Task 19b 无真实电视时的证据缺口。
+- **Acceptance Criteria Addressed**: AC-11、AC-12、AC-17（单播路径不依赖门户审批）
+- **Test Requirements**:
+  - `programmatic` TR-20.1: 模式真值表——iOS granted+无 entitlement 出 physicalLanUnicast；denied/undetermined 仍 loopbackOnly；override 可强制新模式
+  - `programmatic` TR-20.2: `ipv4Slash24Hosts` 枚举 253 台（/24 去自身）、排除 .0/.255、非 IPv4/非法地址返空
+  - `programmatic` TR-20.3: 记录型假 socket 断言 unicast 模式绑 any、零 joinMulticast、向每台清扫主机:1900 发 M-SEARCH 且不发多播组；physicalLan 模式多播与清扫并存；第二轮 Timer 重发；lanProvider 故障返空不抛异常
+  - `programmatic` TR-20.4: CastDiscovery 权限驱动集成测试更新（granted 无 entitlement → 工厂收到 physicalLanUnicast）；空态文案 widget 测试更新
+  - `human-judgment` TR-20.5: 真机对 Mac 假电视的发现/连接/投屏/Range 206/控制/断连清理证据（外部硬件缺位时的等价物理局域网证据）
+- **Notes**: 不改 Swift 接收器；数据面与源地址选择复用 Task 10a/10c。Apple 门户审批落地后 physicalLan 多播路径自动接管，清扫继续作为多播被隔离网络的兜底。
+- **完成证据（Round 26，Dart + Go，零 Swift 改动）**：
+  - `cast_discovery.dart`：新增 `CastDiscoveryMode.physicalLanUnicast` 与 `selectDiscoveryMode` 三态真值表（iOS granted 无 entitlement→unicast，denied/undetermined→loopbackOnly，双门禁→physicalLan）；`IoCastSsdpTransport` physical 两模式均绑 `0.0.0.0`，unicast 模式不 joinMulticast、对 /24 主机逐发单播 M-SEARCH（失败吞掉）+ 1.2s 第二轮 Timer（dispose 可靠取消）；新增 `selectPreferredLanIPv4`（物理 Wi-Fi/有线优先、RFC1918 优先、排除虚拟/隧道/蜂窝接口）与 `castSweepPrefixLength`（10.0.0.0/8 自适应 /22，其余 /24，上限 /20）。
+  - `cast_lan_exit.go`：源地址选择与 Dart 侧同策略——`defaultCastLanListIfaces`（枚举 UP 非 loopback 接口）、`defaultCastLanRouteIPv4`（UDP 拨号查系统路由源，不发包）、`pickCastLanIPv4`（四档排名：物理私网>物理公网>未知私网>未知公网）、`castLanAdvertiseHost`（路由源→接口排名→127.0.0.1 兜底）。修复真机上虚拟隧道地址（utun）排在 Wi-Fi（en0）前导致电视回连 URL 指向不可达子网的缺陷。
+  - 空态文案：`multicastEntitlementMissing` 引导改为「未获多播授权，已自动单播搜索同网段设备，也可手动输入地址」。
+  - 测试：Dart 新增/扩充 `cast_discovery_mode_test.dart`（真值表全组合+override）、`cast_discovery_test.dart`（权限驱动四态+非 iOS+重扫不重复弹窗+NOTIFY+dispose 资源回收）、`cast_io_transport_test.dart`（unicast 绑 any+零 joinMulticast+逐台单播+第二轮重发、physicalLan 多播+清扫并存、lanProvider 故障返空）；Go `cast_lan_exit_test.go` 新增 `TestCastLanPrivateIPv4Classification`（RFC1918 三段+公网+IPv6）与 `pickCastLanIPv4` tier2Public 分支，纯函数 100% 覆盖。
+  - 质量门：`flutter analyze` 0 issue；全量 `flutter test` 462/462；`cast_discovery.dart`/`cast_lan_permission.dart`/`cast_protocol.dart` lcov 零未覆盖行；`go test -race -count=1 ./...` ok 40.3s；`pickCastLanIPv4`/`castLanPrivateIPv4`/`castLanUsableIPv4`/`castLanDeniedIface`/`castLanAdvertiseHost` 100% 覆盖；Swift 宿主 XCTest 33/33；`swiftc -typecheck` 通过；`python3 scripts/build_ios.py` 整包真机构建成功（Runner.app 78.2MB + unsigned IPA）。
+  - TR-20.1~20.4 全部满足；TR-20.5（真机对 Mac 假电视/真实电视的发现/投屏/Range 206/控制/断连清理证据）随 Task 19 在真机在手时执行。
+
 ## [ ] Issue 4: 投屏控制面板「查看虚拟电视」直达入口（Task 17 TR-17.3 拆出）
 - **Discovered During**: Task 17（Round 25）
 - **Blocks Current Task**: No（用户可经 设置→诊断 进入调试页验证播放，不阻断主路径）
