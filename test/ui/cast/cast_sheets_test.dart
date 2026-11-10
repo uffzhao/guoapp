@@ -4,10 +4,14 @@ import 'package:duanju_app/cast/cast_device.dart';
 import 'package:duanju_app/cast/cast_discovery.dart';
 import 'package:duanju_app/cast/cast_dlna_client.dart';
 import 'package:duanju_app/cast/cast_service.dart';
+import 'package:duanju_app/cast/virtual_receiver_host.dart';
+import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/models.dart';
 import 'package:duanju_app/ui/cast/cast_sheets.dart';
+import 'package:duanju_app/ui/app_scope.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/fakes.dart';
@@ -501,4 +505,154 @@ void main() {
       await cast.disconnect();
     });
   });
+
+  group('CastControlSheet virtual TV entry', () {
+    tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    /// Installs mock method/event channels so the pushed [VirtualTvDebugPage]
+    /// can talk to the (absent) native receiver without crashing the test.
+    void installReceiverChannels(WidgetTester tester) {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel(castReceiverMethodChannel),
+        (call) async {
+          switch (call.method) {
+            case 'isRunning':
+              return false;
+            case 'start':
+              return true;
+            case 'stop':
+              return null;
+            case 'playbackHealth':
+              return <String, Object?>{
+                'running': true,
+                'engineMounted': true,
+                'hasCurrentItem': true,
+                'itemStatus': 'readyToPlay',
+                'timeControlStatus': 'playing',
+                'viewCount': 1,
+                'readyForDisplayCount': 1,
+                'layerWidth': 1920,
+                'layerHeight': 1080,
+                'position': 12.5,
+                'duration': 130.0,
+              };
+            case 'rebindViews':
+              return true;
+            default:
+              return null;
+          }
+        },
+      );
+      tester.binding.defaultBinaryMessenger.setMockStreamHandler(
+        const EventChannel(castReceiverEventChannel),
+        _MockReceiverStreamHandler(),
+      );
+    }
+
+    Future<void> openControlSheet(
+      WidgetTester tester,
+      CastService cast,
+      LocalStore store,
+    ) async {
+      await tester.pumpWidget(AppScope(
+        repository: FakeRepository(),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => unawaited(
+                  showCastControlSheet(
+                    context,
+                    cast: cast,
+                    store: store,
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets('shows the virtual TV entry on iOS and navigates without '
+        'interrupting the cast session', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      installReceiverChannels(tester);
+      final store = await openStore();
+      final cast = buildService();
+      await cast.connect(
+        device: _tvDevice,
+        plan: media.plan,
+        drama: media.drama,
+        episodes: media.episodes,
+        index: 0,
+      );
+      await openControlSheet(tester, cast, store);
+
+      expect(find.text('查看虚拟电视'), findsOneWidget);
+
+      // The entry sits at the bottom of the scrollable control sheet; scroll
+      // it into view before tapping.
+      await tester.ensureVisible(find.text('查看虚拟电视'));
+      await tester.pump();
+
+      // Capture the call list before navigation so we can assert no
+      // disconnect/stop is issued while pushing the debug page.
+      final callsBefore = List<String>.from(client.calls);
+      await tester.tap(find.text('查看虚拟电视'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      // The debug page is now on top; the cast session is untouched.
+      expect(find.text('启用虚拟电视'), findsOneWidget);
+      expect(cast.isConnected, isTrue);
+      expect(client.calls, callsBefore);
+
+      await cast.disconnect();
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    testWidgets('hides the virtual TV entry on Android', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final store = await openStore();
+      final cast = buildService();
+      await cast.connect(
+        device: _tvDevice,
+        plan: media.plan,
+        drama: media.drama,
+        episodes: media.episodes,
+        index: 0,
+      );
+      await openControlSheet(tester, cast, store);
+
+      expect(find.text('查看虚拟电视'), findsNothing);
+      expect(cast.isConnected, isTrue);
+
+      await cast.disconnect();
+      debugDefaultTargetPlatformOverride = null;
+    });
+  });
+}
+
+class _MockReceiverStreamHandler
+    implements MockStreamHandler {
+  @override
+  void onCancel(Object? arguments) {}
+
+  @override
+  void onListen(Object? arguments, MockStreamHandlerEventSink events) {
+    events.success(<String, Object?>{
+      'running': true,
+      'state': castStatePlaying,
+      'position': 0.0,
+      'duration': 0.0,
+      'volume': 50,
+      'muted': false,
+      'mediaUrl': null,
+    });
+  }
 }

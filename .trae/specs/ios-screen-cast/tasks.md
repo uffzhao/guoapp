@@ -497,12 +497,16 @@
   - 质量门：`flutter analyze` 0 issue；全量 `flutter test` 462/462；`cast_discovery.dart`/`cast_lan_permission.dart`/`cast_protocol.dart` lcov 零未覆盖行；`go test -race -count=1 ./...` ok 40.3s；`pickCastLanIPv4`/`castLanPrivateIPv4`/`castLanUsableIPv4`/`castLanDeniedIface`/`castLanAdvertiseHost` 100% 覆盖；Swift 宿主 XCTest 33/33；`swiftc -typecheck` 通过；`python3 scripts/build_ios.py` 整包真机构建成功（Runner.app 78.2MB + unsigned IPA）。
   - TR-20.1~20.4 全部满足；TR-20.5（真机对 Mac 假电视/真实电视的发现/投屏/Range 206/控制/断连清理证据）随 Task 19 在真机在手时执行。
 
-## [ ] Issue 4: 投屏控制面板「查看虚拟电视」直达入口（Task 17 TR-17.3 拆出）
+## [x] Issue 4: 投屏控制面板「查看虚拟电视」直达入口（Task 17 TR-17.3 拆出，Round 28 完成）
 - **Discovered During**: Task 17（Round 25）
 - **Blocks Current Task**: No（用户可经 设置→诊断 进入调试页验证播放，不阻断主路径）
 - **Description**:
-  - `lib/ui/cast/cast_sheets.dart` 投屏控制面板（连接成功后）增「查看虚拟电视」入口，`castVirtualReceiverSupported` 门控（iOS-only），经 `Navigator.push` 推 `VirtualTvDebugPage`。
+  - `lib/ui/cast/cast_sheets.dart` 投屏控制面板（连接成功后）增「查看虚拟电视」入口，`castVirtualReceiverSupported` 门控（iOS-only），经 `Navigator.push` 推 `VirtualTvDebugPage(store:)`。
   - 断言导航不触发 `CastService` 的 stop/disconnect/轮询取消，电视播放不受影响；Android 门控不显示该入口。
 - **Test Requirements**:
   - `programmatic`: widget 测试——点击入口推入调试页且 CastService 无 stop/dispose/轮询取消调用；Android 门控不显示
+- **完成证据（Round 28，纯 Dart）**：
+  - `_CastControlSheet` 新增 `_virtualTvTile`（ListTile，图标+标题+副标题+chevron）与 `_openVirtualTv`（`MaterialPageRoute` 推 `VirtualTvDebugPage(store:)`），位于「断开后本机续播」开关下方，`castVirtualReceiverSupported` 门控。
+  - 测试 `cast_sheets_test.dart` 新增 `CastControlSheet virtual TV entry` 组 2 例——iOS：入口出现、点击后推入调试页（`find.text('启用虚拟电视')`）、`cast.isConnected` 仍 true、`client.calls` 无新增（无 stop/disconnect）；Android：入口不出现。mock 了 `duanju/cast-receiver` 方法通道与事件通道，`AppScope` 包在 `MaterialApp` 之上使推入路由可取 repository。
+  - 质量门：`flutter analyze` 0 issue；全量 `flutter test` 472/472（Round 27 基线 470 +2）；`go test -race` ok 40.5s；Swift 宿主 XCTest 33/33。
 - **Notes**: Task 17 的核心交付（健康自检卡 + 一键重绑）已完成并覆盖；本入口为体验便利性增量，独立实施。

@@ -407,3 +407,15 @@
 - 用户问题 2 状态（有声无画）：`CastAVPlayerEngine` 主线程状态机硬化（Task 16）+ 晚绑定注册表（Task 16）+ 健康自检/一键重绑（Task 17）已交付并通过宿主 XCTest。真机复核（先投屏出声→离开→再进调试页，验证画面实时+徽标「播放中」+健康自检七项）留 Task 19a。
 - Files changed: `lib/cast/cast_discovery.dart`（删临时 debugPrint）、`ios/Flutter/CastMulticast.local.xcconfig`（新建，gitignored）、`.trae/specs/ios-screen-cast/{tasks,progress}.md`。
 - Next steps：物理 iPhone 连接后执行 Task 19a（虚拟电视出画复核）+ Task 19b（真实 DLNA 电视单播清扫/多播发现→连接→投屏→Range 206→控制→断连清理）。Apple Developer 门户 Multicast Networking capability 审批仍为外部阻塞；审批落地前单播清扫路径可独立完成真实电视发现。
+
+## Round 28
+
+- 任务选择：用户反馈两个真机问题——① 投屏不能发现真实 DLNA 设备；② 投屏后有声无画、再进虚拟电视页显示已停止。代码层修复已在 R21–R27 全部交付（Task 14/15/20 多播+单播清扫发现、Task 16/17/18 引擎主线程状态机+晚绑定+健康自检+冷启动自举），但真机 iPhone（00008110-001A40DA01D9401E）仍 `unavailable`，Task 19 真机验收暂缓。本轮实施 Issue 4（投屏控制面板「查看虚拟电视」直达入口），直接服务问题 2 的验证路径——用户投屏后可从控制面板一键跳到虚拟电视调试页验证画面，不必绕 设置→诊断。
+- 实现（纯 Dart，零 Go/Swift 改动）：`cast_sheets.dart` 的 `_CastControlSheet` 新增 `_virtualTvTile`（ListTile：TV 图标 + 标题「查看虚拟电视」+ 副标题「在本机虚拟电视页面验证投屏画面与播放状态」+ chevron）与 `_openVirtualTv`（`Navigator.push` 推 `MaterialPageRoute` → `VirtualTvDebugPage(store:)`），位于「断开后本机续播」开关下方，`castVirtualReceiverSupported` 门控（iOS-only）。导航不触碰 CastService，投屏会话、SOAP 轮询与电视端播放全程不受影响。
+- 测试：`cast_sheets_test.dart` 新增 `CastControlSheet virtual TV entry` 组 2 例——iOS：入口出现、`ensureVisible` 滚入视口后点击、推入调试页（断言 `find.text('启用虚拟电视')`）、`cast.isConnected` 仍 true、`client.calls` 与导航前完全一致（无 stop/disconnect）；Android：入口不出现。mock 了 `duanju/cast-receiver` 方法通道（isRunning/start/stop/playbackHealth/rebindViews）与事件通道（初始 status），`AppScope(repository: FakeRepository())` 包在 `MaterialApp` 之上使推入路由可取 repository。
+- 质量门：`flutter analyze` 0 issue；全量 `flutter test` 472/472（R27 基线 470 +2）；`go test -race -count=1 ./...` ok 40.5s；Swift 宿主 XCTest 33/33（状态机+晚绑定+注册表）。
+- 关于用户两个问题的代码状态说明：
+  - 问题 1（真实 DLNA 发现）：Task 14（entitlement 工程化+权限通道）、Task 15（physicalLan 多播模式）、Task 20（physicalLanUnicast 单播 /24 清扫，无需 multicast entitlement、仅需本地网络授权）已全部交付并被单测覆盖。三种发现模式（loopbackOnly / physicalLan / physicalLanUnicast）由 `selectDiscoveryMode` 按 iOS entitlement×本地网络授权双门禁纯函数选择，任一条件不满足确定性降级。真实设备验证（Task 19b）待真机 iPhone 连接后执行——当前设备列表仍 `unavailable`。
+  - 问题 2（有声无画/后进页显示已停止）：Task 16（CastAVPlayerEngine 全部 KVO 闭包切主线程、`CastPlaybackStateMachine` 纯值状态机消除 `wantsToPlay` 数据竞争与 readyToPlay 早于 Play 的 STOPPED 楔死、`CastReceiverViewRegistry` 晚绑定首帧即活 player）、Task 17（playbackHealth 七项自检卡 + rebindViews 一键重绑）、Task 18（冷启动幂等自举）已交付，Swift 宿主 XCTest 33/33 覆盖状态机竞态与晚绑定。本轮 Issue 4 让用户可从控制面板直达调试页验证。真机复核（Task 19a）待设备连接。
+- Next steps：真机 iPhone 连接后执行 Task 19a（无头投屏晚绑定复核：先投屏出声→再进调试页看画面/徽标/健康自检）与 19b（真实 DLNA 电视端到端：单播清扫发现/手动地址连接/Range 206/seek/暂停播放/下一集/音量/断开令牌撤销）；Apple Multicast entitlement 审批落地后 physicalLan 多播路径自动接管。
+

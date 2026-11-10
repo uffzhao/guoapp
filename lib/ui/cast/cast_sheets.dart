@@ -11,6 +11,7 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../playback_session.dart';
 import '../player/playback_sheets.dart';
+import 'virtual_tv_debug_page.dart';
 
 /// 播放页断开投屏后的本机续播入口：仅当用户在面板开启「断开后本机续播」且
 /// 断开快照有效时，把本机播放恢复到电视端最后播放的集与位置。偏好关闭时
@@ -555,6 +556,17 @@ class _CastControlSheetState extends State<_CastControlSheet> {
     if (mounted) Navigator.of(context).pop();
   }
 
+  /// Pushes the on-device virtual TV debug page so the user can verify the
+  /// casted video is playing on the receiver. The cast session is never
+  /// touched: the SOAP polling loop and the TV-side playback keep running.
+  Future<void> _openVirtualTv() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => VirtualTvDebugPage(store: widget.store),
+      ),
+    );
+  }
+
   void _onVolumeChanged(double value) {
     setState(() => _volumeValue = value);
     _volumeTimer?.cancel();
@@ -692,6 +704,10 @@ class _CastControlSheetState extends State<_CastControlSheet> {
                 _volumeRow(colors, connected),
                 const SizedBox(height: 4),
                 _resumeTile(colors),
+                if (castVirtualReceiverSupported) ...[
+                  const SizedBox(height: 4),
+                  _virtualTvTile(colors),
+                ],
               ],
             ),
           ),
@@ -866,6 +882,26 @@ class _CastControlSheetState extends State<_CastControlSheet> {
           style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
         ),
       ),
+    );
+  }
+
+  /// 直达「投屏虚拟电视」调试页：投屏会话不中断，仅跳转页面供用户验证
+  /// 接收器画面与播放状态（iOS-only，Android 无本机虚拟接收器）。
+  Widget _virtualTvTile(ColorScheme colors) {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+      dense: true,
+      leading: Icon(Icons.tv_rounded, color: colors.primary, size: 22),
+      title: const Text('查看虚拟电视', style: TextStyle(fontSize: 14)),
+      subtitle: Text(
+        '在本机虚拟电视页面验证投屏画面与播放状态',
+        style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+      ),
+      trailing: Icon(
+        Icons.chevron_right_rounded,
+        color: colors.onSurfaceVariant,
+      ),
+      onTap: () => unawaited(_openVirtualTv()),
     );
   }
 }
