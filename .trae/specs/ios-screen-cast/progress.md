@@ -333,3 +333,16 @@
 - 工程：pbxproj 仅 8 行纯增量（DCAA/DCAB …09/10 两文件四处登记），无签名/工作区改动；`ios/Podfile.lock` 保持 untracked；CastReceiverHostTests/Sources 与 .build 经包内 .gitignore 排除。
 - Files changed: ios/Runner/CastReceiver/{CastPlaybackStateMachine,CastReceiverViewRegistry}.swift（新）、{CastAVPlayerEngine,CastReceiverBridge,CastTVPlatformView}.swift（改）、ios/CastReceiverHostTests/（新测试包）、scripts/run_cast_receiver_host_tests.sh（新）、ios/Runner.xcodeproj/project.pbxproj、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,progress}.md。
 - Next steps：TR-16.4 真机人眼复核并入 Task 19a（先投屏出声→离开→再进调试页，预期画面实时+徽标「播放中」+位置推进）；下一轮可启 Task 14（Multicast entitlement 工程化+权限通道，问题 1 的无阻塞代码部分）或 Task 17（健康自检卡/一键重绑/面板直达，依赖本轮 registry 的 rebindAll）。
+
+## Round 23
+
+- 完成 Task 14（iOS Multicast entitlement 工程化与原生局域网权限通道），问题 1 的无外部阻塞代码部分收口；TR-14.1/14.2/14.3 满足，TR-14.4 真机弹窗留 Task 19。问题 2 已在 Round 22（Task 16）修复，本轮不重复。
+- 工程开关默认关：新增 `ios/Runner/Runner.entitlements`（仅 multicast 单键），`Debug/Release.xcconfig` 经 `#include? "CastMulticast.local.xcconfig"` 可选注入 `CODE_SIGN_ENTITLEMENTS`；本地开关 gitignored，`.example` 模板随仓；开关缺失/存在双向实证（无文件两配置均无 CODE_SIGN_ENTITLEMENTS，有文件均指向 Runner.entitlements），审批落地前主干零 entitlement 可自动签名。
+- 原生实现：`CastLanPermissionProbe.swift`（Flutter-free，入宿主 SwiftPM）——dlsym 动态解析 SecTask 私有 SPI 读 entitlement（符号缺失安全降级），NWConnection UDP link-local 探针推断本地网络授权（classify 静态可测、cancel 后不回调、10s 超时 undetermined），controller NSLock 缓存+新请求取消在途探针；`CastLanPermissionChannel.swift`（唯一 import Flutter）注册 `duanju/cast-lan-permission`，主线程回派，未知方法 FlutterMethodNotImplemented；AppDelegate 同 duanju/device 范式注册。
+- Dart 实现：`lib/cast/cast_lan_permission.dart` 权限枚举/值相等 capabilities（physicalMulticastAllowed 双门禁）/可注入通道，非 iOS 短路 unrestricted 且不触通道。
+- 测试：Dart +11 例（lcov 31/31 行零未覆盖）；Swift 宿主 XCTest +10 例，全套 33/33；host 脚本 PRODUCTION_FILES 增至 9 文件。
+- 质量门：修复新测试的 equal_elements_in_set 警告（空集 `..add` 替代重复元素集合字面量）后 `flutter analyze` 0 issue；`flutter test --coverage` 392/392；`go test -race -count=1 ./...` ok 41s；CastReceiver `swiftc -typecheck` + AppDelegate `-parse` 通过；pbxproj/entitlements plutil OK。上轮已过整包真机构建（build_ios.py，Runner.app + unsigned IPA）。
+- 提交卫生：pod install 注入的 ~115 行 Pods_* 噪声与 workspace Pods.xcodeproj 引用先 `git restore` 再只重登 8 行 Cast 引用（DCAA/DCAB …0011/…0012 四处），最终 pbxproj diff 精确为 8 行纯增量；`ios/Podfile.lock` 保持 untracked，本地 xcconfig 被 gitignore。
+- Files changed: 新 `lib/cast/cast_lan_permission.dart`、`test/cast/cast_lan_permission_test.dart`、`ios/Runner/CastReceiver/{CastLanPermissionProbe,CastLanPermissionChannel}.swift`、`ios/CastReceiverHostTests/Tests/CastReceiverCoreTests/CastLanPermissionProbeTests.swift`、`ios/Runner/Runner.entitlements`、`ios/Flutter/CastMulticast.local.xcconfig.example`；改 `ios/Flutter/{Debug,Release}.xcconfig`、`.gitignore`、`ios/Runner/AppDelegate.swift`、`ios/Runner.xcodeproj/project.pbxproj`、`scripts/run_cast_receiver_host_tests.sh`、`AGENTS.md`、spec.md、tasks.md。
+- 外部阻塞：Apple 门户 Multicast Networking capability 人工审批（申请人/排期待业务侧确认），代码全部先于审批交付。
+- Next steps：Task 15（selectDiscoveryMode 纯函数真值表 + IoCastSsdpTransport physicalLan 模式 joinMulticast + 权限降级中文空态），随后 Task 17/18，真机端到端收口于 Task 19。

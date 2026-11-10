@@ -11,6 +11,7 @@ android/.kotlin/
 windows/runner/duanju_core.dll
 windows/runner/duanju_core.h
 ios/DuanjuCore/*.xcframework/
+ios/Flutter/CastMulticast.local.xcconfig
 .wrangler/
 *.test
 *.out

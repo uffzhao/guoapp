@@ -210,7 +210,7 @@
 
 ## Open Questions
 - [x] 真实局域网电视的交付时点：**R21（2026-11-10）已决策启动**——Go token 出口（Task 10a/10c）与手动地址路径（Task 12）已就绪，本轮补齐 entitlement 工程化、权限通道、物理多播发现模式（Task 14/15）与真机端到端（Task 19）；Apple 审批与真机电视窗口为外部约束，代码交付不被其阻塞。
-- [ ] Multicast capability 的 Apple Developer 门户申请人与排期：需 Account Holder/Admin 在 App ID `com.duanju.duanjuApp` 提交 Multicast Networking 申请并等待 Apple 人工审批；审批落地前，entitlements 文件与 xcconfig 开关以何种方式合入（直接合入但本地临时撤回 vs 独立 debug xcconfig 不进主干）需实施前确认。
+- [ ] Multicast capability 的 Apple Developer 门户申请人与排期：需 Account Holder/Admin 在 App ID `com.duanju.duanjuApp` 提交 Multicast Networking 申请并等待 Apple 人工审批。**合入策略已决策（Task 14/Round 23 落地）**：`ios/Runner/Runner.entitlements` 随仓提交但默认不生效，`Debug.xcconfig`/`Release.xcconfig` 以 `#include? "CastMulticast.local.xcconfig"` 可选注入 `CODE_SIGN_ENTITLEMENTS`，本地开关文件 gitignore（模板 `CastMulticast.local.xcconfig.example` 随仓）；审批落地前主干零 entitlement、自动签名不受影响，审批通过后打开本地开关即可，代码零改动。门户申请人/审批排期仍待业务侧确认。
 - [ ] 冷启动自举的挂载点：在 `AppScope`/应用启动钩子的哪一层调用接收器幂等 start（需与现有 `duanju/device` 通道初始化时序对齐），以及自举失败时的静默重试/日记记录策略。
 - [ ] 健康自检卡的可见范围：当前规划仅在 设置→诊断 调试页展示（不上播放页/控制面板），确认不增加正式用户可见面。
 - [x] DLNA 之外是否需要 BDLE（乐播）/AirPlay 以覆盖真实智能电视：**Task 10e（Round 15）已决策**——保留自研 DLNA 为零授权费基线；大陆真机以乐播 LBLelinkKit 发送端-推送为主、DLNA 兜底（有条件 GO，前置商务报价 + Multicast entitlement + 真机 POC，落地 Task 10g）；否决自研 AirPlay 接收端 / Google Cast / Miracast / DIAL；AirPlay 发送端（AVRoutePickerView）因 libmpv 不接 AirPlay 路由、音量只能走系统且仅覆盖水货 Apple TV 与索尼/三星/LG，列 P2 延后。

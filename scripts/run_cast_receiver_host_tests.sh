@@ -27,6 +27,7 @@ PRODUCTION_FILES=(
   CastDLNAHttpServer
   CastVirtualReceiver
   CastReceiverViewRegistry
+  CastLanPermissionProbe
 )
 
 rm -rf "$CORE_DIR"

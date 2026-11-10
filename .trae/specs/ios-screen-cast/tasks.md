@@ -349,7 +349,7 @@
 
 > 背景：R1–R20 的 loopback 闭环已全部交付（381/381 测试、cast 模块零未覆盖行）。本轮两个真机问题：① iOS 现状只探 loopback（`defaultSsdpTargetsForPlatform()` 与 `enableLinkLocalMulticast ?? !Platform.isIOS` 双重默认），工程无 .entitlements 文件、pbxproj 无 `CODE_SIGN_ENTITLEMENTS`，真实电视永远不会被发现；② 投屏后有声但后进调试页显示「已停止/无画面」。静态排查确认的缺陷候选：`CastAVPlayerEngine` 的 `item.status` KVO 闭包在 AVFoundation 内部队列触发，`handleItemStatus` 跨线程读写 `wantsToPlay` 并在非主线程调 `player.play()`，与 main 队列的 `load()/play()` 存在数据竞争，readyToPlay 早于 Play 时状态会被楔成 STOPPED。所有任务遵循 RED→GREEN TDD，新增 Dart 代码 lcov 零未覆盖行，质量门基线：analyze 0 issue / flutter test 381 全绿 / go test -race 绿。
 
-## [ ] Task 14: iOS Multicast entitlement 工程化与原生局域网权限通道
+## [x] Task 14: iOS Multicast entitlement 工程化与原生局域网权限通道（Round 23 完成，TR-14.4 真机弹窗留 Task 19）
 - **Priority**: high
 - **Depends On**: Task 1（brownfield 基线已满足）
 - **Description**:
@@ -365,6 +365,13 @@
   - `programmatic` TR-14.3: 无 entitlement 文件时构建链仍可走通（xcconfig 开关双向验证），`flutter analyze`/全量测试不回归
   - `human-judgment` TR-14.4: 真机首次物理扫描弹出本地网络隐私弹窗且文案来自 Info.plist（留 Task 19 取证）
 - **Notes**: 门户审批是唯一外部阻塞；所有 Dart/Swift 代码先于审批交付并被测试覆盖。
+- **完成证据（Round 23，Dart + Swift + 工程配置，零 Go 生产改动）**：
+  - 工程开关（默认关、主干可签名）：新增 `ios/Runner/Runner.entitlements`（仅 `com.apple.developer.networking.multicast=true` 单键，plutil 通过）；`Debug/Release.xcconfig` 末尾 `#include? "CastMulticast.local.xcconfig"` 可选注入 `CODE_SIGN_ENTITLEMENTS`，本地开关文件 gitignored，附 `.example` 模板与 cp 说明；开关缺失时两配置 `CODE_SIGN_ENTITLEMENTS` 均为空，放入本地文件后两配置均指向 `Runner/Runner.entitlements`（双向实证）。
+  - 原生通道（Flutter-free 核心 + 薄 Flutter 封装）：`CastLanPermissionProbe.swift`——dlsym/dlopen 动态解析私有 SPI（`SecTaskCreateFromSelf`/`SecTaskCopyValueForEntitlement`，缺失符号即 false，无需 bridging header）读 multicast entitlement；`CastNWLocalNetworkProbe` 经 NWConnection UDP 探 link-local `169.254.1.1:1900` 触发系统本地网络弹窗，静态 `classify` 把 EACCES/EPERM/含 "permission" 的错误判 denied、ready 判 granted、10s 超时判 undetermined，且 `cancel()` 后回调永不落地；`CastLanPermissionController` NSLock 缓存状态、新请求取消在途探针；`CastLanPermissionChannel.swift` 是唯一 import Flutter 的文件，注册 `duanju/cast-lan-permission`，未知方法回 `FlutterMethodNotImplemented`，所有回派切主线程；AppDelegate 同 `duanju/device` 范式注册。
+  - Dart 模型（`lib/cast/cast_lan_permission.dart`）：`CastLocalNetworkStatus` 枚举 + 线上缺失/未知值兜底 undetermined；`CastLanCapabilities`（值相等/ hashCode/toString，`physicalMulticastAllowed` 仅 entitlement==true 且 localNetwork==granted 才为 true，`unrestricted` 常量供非 iOS）；`CastLanPermission` 的 MethodChannel 与 `isIOS` 均可注入，非 iOS 短路返回 unrestricted/granted 且**不触碰通道**。
+  - 测试：Dart 新增 11 例（假通道覆盖全组合/缺字段兜底/非 iOS 零通道调用/集合去重），lcov 31/31 行零未覆盖；Swift 宿主 XCTest 新增 10 例（Fake entitlement reader、Fake/Pending 探针 cancel 语义、classify 含 NWError.dns、payload wire/Equatable、controller 缓存与竞态、handler 未知方法、SecTask 冒烟），全套 33/33 通过；`scripts/run_cast_receiver_host_tests.sh` 的 `PRODUCTION_FILES` 加入 `CastLanPermissionProbe`（现 9 文件）。
+  - 质量门：`flutter analyze` 0 issue（修复了测试里 equal_elements_in_set 警告，改用空集 `..add` 验证去重）、`flutter test --coverage` 392/392、`go test -race -count=1 ./...` ok 41s、CastReceiver 全量 `swiftc -typecheck` 与 AppDelegate `-parse` 通过；上轮已实证 `python3 scripts/build_ios.py` 整包真机构建成功（Runner.app 78.2MB + unsigned IPA），pbxproj 仅四处文件引用（DCAA/DCAB …0011/…0012），pod install 噪声提交前已 restore。
+  - TR-14.1/14.2/14.3 全部满足；TR-14.4（真机首次物理扫描隐私弹窗人眼取证）随 Task 19 在门户审批落地后执行。外部阻塞不变：Apple Developer 门户 Multicast Networking capability 人工审批（App ID `com.duanju.duanjuApp`，Account Holder 提交）。
 
 ## [ ] Task 15: Dart 物理局域网 SSDP 发现模式与权限降级 UX
 - **Priority**: high

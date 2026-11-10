@@ -99,5 +99,8 @@ import MediaPlayer
     if let castRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "CastReceiver") {
       CastReceiverBridge.register(with: castRegistrar)
     }
+    if let permissionRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "CastLanPermission") {
+      CastLanPermissionChannel.register(with: permissionRegistrar)
+    }
   }
 }
