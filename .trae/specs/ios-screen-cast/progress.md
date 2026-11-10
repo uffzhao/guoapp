@@ -385,3 +385,25 @@
 - Files changed: lib/cast/virtual_receiver_host.dart、lib/main.dart、test/cast/virtual_receiver_host_test.dart、.trae/specs/ios-screen-cast/tasks.md。
 - 提交：`9247835 feat(cast): boot virtual tv receiver at startup when enabled`。
 - Next steps：Task 19a（真机复核：开启虚拟电视→杀进程重启→播放页 TV 直接发现并投屏出声→再进调试页验证画面实时+播放中徽标+健康自检七项）；Task 19b（真实 DLNA 电视单播清扫发现→连接→投屏→Range 206→控制→断连清理）需真机+真电视。
+
+## Round 28（Verification + Multicast Entitlement Activation，真机不可用）
+
+- 任务选择：用户重提两个真机问题（① 无法发现真实 DLNA 设备；② 投屏有声但进虚拟电视显示已停止/无画面）。代码层修复已在 R22–R27 全部交付（Task 14/15/16/17/18/20），本轮做全量质量门复核 + 激活多播授权开关 + 整包构建验证，为真机安装做准备。
+- 现状核查：
+  - 物理 iPhone `00008110-001A40DA01D9401E` 状态 `unavailable`（未连接），无法执行 Task 19 真机端到端验收。
+  - `ios/Runner/Runner.entitlements` 已提交（含 `com.apple.developer.networking.multicast=true`），但本地开关 `ios/Flutter/CastMulticast.local.xcconfig` 不存在（仅 `.example` 模板），导致 `CODE_SIGN_ENTITLEMENTS` 未注入、构建不携带多播授权。
+  - `lib/cast/cast_discovery.dart` 遗留 R26 临时诊断 `debugPrint('[cast-iface] ...')`（注释标注「remove before commit」），未清理。
+- 本轮动作：
+  - 激活多播授权本地开关：`cp ios/Flutter/CastMulticast.local.xcconfig.example ios/Flutter/CastMulticast.local.xcconfig`（gitignored，仅本机生效）。`xcodebuild -showBuildSettings` 验证 `CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements`（Debug 配置）。
+  - 清理临时诊断：删除 `defaultLanIPv4()` 中两条 `debugPrint('[cast-iface] ...')`，`package:flutter/foundation.dart` 仍需（`ChangeNotifier`/`unawaited`），import 保留。
+  - 整包构建：`python3 scripts/build_ios.py --core-only` → `DuanjuCore.xcframework` 成功；`python3 scripts/build_ios.py` → `Runner.app` 78.2MB + unsigned IPA 成功。
+- 质量门全绿：
+  - `flutter analyze` 0 issue
+  - `flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 470/470
+  - `cd native && go test -race -count=1 ./...` ok 40.6s
+  - `scripts/run_cast_receiver_host_tests.sh` 33/33（含 `testLateBoundSurfaceReceivesLivePlayerAndPlayingSnapshotImmediately` 验证问题 2 修复）
+  - `swiftc -typecheck` CastReceiver 全文件（含 Flutter 依赖）通过
+- 用户问题 1 状态（真实 DLNA 发现）：代码层三路发现均已就绪——① `physicalLanUnicast`（iOS 有本地网络授权但无多播 entitlement 时自动启用，对 /24 子网 1900 端口单播清扫，无需 Apple 审批）；② `physicalLan`（双门禁通过时多播 + 清扫双保险，本轮已激活 entitlement 开关）；③ 手动输入地址（Task 12，完全不走 SSDP）。真机发现需设备在手后执行 Task 19b。
+- 用户问题 2 状态（有声无画）：`CastAVPlayerEngine` 主线程状态机硬化（Task 16）+ 晚绑定注册表（Task 16）+ 健康自检/一键重绑（Task 17）已交付并通过宿主 XCTest。真机复核（先投屏出声→离开→再进调试页，验证画面实时+徽标「播放中」+健康自检七项）留 Task 19a。
+- Files changed: `lib/cast/cast_discovery.dart`（删临时 debugPrint）、`ios/Flutter/CastMulticast.local.xcconfig`（新建，gitignored）、`.trae/specs/ios-screen-cast/{tasks,progress}.md`。
+- Next steps：物理 iPhone 连接后执行 Task 19a（虚拟电视出画复核）+ Task 19b（真实 DLNA 电视单播清扫/多播发现→连接→投屏→Range 206→控制→断连清理）。Apple Developer 门户 Multicast Networking capability 审批仍为外部阻塞；审批落地前单播清扫路径可独立完成真实电视发现。

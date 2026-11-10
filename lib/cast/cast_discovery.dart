@@ -212,16 +212,11 @@ Future<InternetAddress?> defaultLanIPv4() async {
     type: InternetAddressType.IPv4,
     includeLoopback: false,
   );
-  // TEMPORARY device diagnostic for TR-20.5; remove before commit.
-  debugPrint(
-    '[cast-iface] ${interfaces.map((i) => '${i.name}=[${i.addresses.map((a) => a.address).join(',')}]').join(' | ')}',
-  );
   final selected = selectPreferredLanIPv4(
     interfaces
         .map((i) => LanInterfaceCandidate(i.name, i.addresses))
         .toList(),
   );
-  debugPrint('[cast-iface] selected=${selected?.address}');
   return selected;
 }
 

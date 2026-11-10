@@ -467,6 +467,7 @@
   - `programmatic` TR-19.2: 19b 出口日志含电视源 IP 的 200/206 请求与 Range 头；断开后 grants 清空、监听关闭、cast-owned 会话 release 计数正确
   - `human-judgment` TR-19.3: 电视端实拍出画/遥控响应；权限弹窗允许/拒绝两态各走一遍
 - **Notes**: 19b 未具备条件前保持 `[ ]` 不得推测关闭；19a 是 R21 首个可闭环的真机验收，建议与 Task 16 同轮或次轮完成。
+- **R28 验证准备（2026-11-10）**：物理 iPhone 暂不可用（`unavailable`），真机验收暂缓。本轮完成：① 激活多播授权本地开关 `ios/Flutter/CastMulticast.local.xcconfig`（`CODE_SIGN_ENTITLEMENTS=Runner/Runner.entitlements` 已验证生效）；② 整包构建成功（Runner.app 78.2MB + IPA）；③ 全量质量门通过（470 Flutter / 33 Swift host / go -race / analyze 0 issue / swiftc typecheck）；④ 清理 `cast_discovery.dart` 临时 `[cast-iface]` debugPrint。代码层三路发现（单播清扫/多播/手动地址）与问题 2 主线程状态机修复均已就绪，待真机连接后执行 19a/19b。
 
 ---
 
