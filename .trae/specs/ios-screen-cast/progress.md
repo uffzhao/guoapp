@@ -359,3 +359,17 @@
 - 提交：`d727859 feat(cast): add playback health self-check and view rebind to virtual TV`。
 - Files changed: ios/Runner/CastReceiver/{CastReceiverBridge,CastReceiverViewRegistry,CastTVPlatformView}.swift、ios/CastReceiverHostTests/Tests/CastReceiverCoreTests/CastReceiverViewRegistryTests.swift、lib/cast/virtual_receiver_host.dart、lib/ui/cast/virtual_tv_debug_page.dart、test/cast/virtual_receiver_host_test.dart、test/ui/cast/virtual_tv_debug_page_test.dart、.trae/specs/ios-screen-cast/tasks.md。
 - Next steps：Task 18（冷启动幂等自举）或直接 Task 19a（真机复核：开启虚拟电视→离开→投屏出声→再进调试页，健康自检七项 + 徽标「播放中」+ 位置推进，验证重绑恢复出画）；Issue 4（控制面板「查看虚拟电视」直达入口）为体验增量可随时插做。
+
+## Round 26（Implementation，Task 20：无多播授权的局域网单播清扫发现，用户问题 1）
+
+- 任务选择：接续 Round 25（Task 17 健康自检），本轮完成 Task 20——直接对应用户问题 1（无法发现真实 DLNA 设备）。核心洞察：**单播 UDP M-SEARCH 只需本地网络隐私授权，不需要 Apple Multicast entitlement**。在 entitlement 审批（外部阻塞）落地前，对手机 /24 子网 1900 端口做单播清扫即可发现真实电视。Task 16/17 已修复用户问题 2（投屏有声但调试页显示已停止），代码层验证完毕，真机复核留 Task 19a。
+- 实现（Dart + Go，RED→GREEN）：
+  - `cast_discovery.dart`：新增 `CastDiscoveryMode.physicalLanUnicast`；`selectDiscoveryMode` 三态真值表——iOS granted 无 entitlement→unicast sweep，denied/undetermined→loopbackOnly，双门禁→physicalLan（多播+清扫双保险）；`IoCastSsdpTransport` physical 两模式均绑 `0.0.0.0`，unicast 模式不 joinMulticast、对 /24 主机逐发单播 M-SEARCH（失败逐台吞掉）+ 1.2s 第二轮 Timer（dispose 可靠取消）；新增 `selectPreferredLanIPv4`（物理 Wi-Fi/有线优先、RFC1918 优先、排除虚拟/隧道/蜂窝接口）与 `castSweepPrefixLength`（10.0.0.0/8 自适应 /22，其余 /24，上限 /20）。
+  - `cast_lan_exit.go`：源地址选择与 Dart 同策略——`defaultCastLanListIfaces`（枚举 UP 非 loopback 接口）、`defaultCastLanRouteIPv4`（UDP 拨号查系统路由源，不发包）、`pickCastLanIPv4`（四档排名）、`castLanAdvertiseHost`（路由源→接口排名→127.0.0.1 兜底）。**修复真机缺陷**：虚拟隧道地址（utun）可能排在 Wi-Fi（en0）前，导致电视回连 URL 指向不可达子网。
+  - 空态文案：`multicastEntitlementMissing` 改为「未获多播授权，已自动单播搜索同网段设备，也可手动输入地址」。
+- 调试结论：Go 侧 `defaultCastLanListIfaces`/`defaultCastLanRouteIPv4` 的 OS 级错误路径（`net.Interfaces()`/`net.Dial()` 失败）无法单测，属基础设施接缝，经 `TestCastLanDefaultSeamsSmoke` 冒烟验证；纯逻辑函数（`pickCastLanIPv4`/`castLanPrivateIPv4`/`castLanUsableIPv4`/`castLanDeniedIface`/`castLanAdvertiseHost`）100% 覆盖。
+- 质量门全绿：`flutter analyze` 0 issue；全量 `flutter test` 462/462；`cast_discovery.dart`/`cast_lan_permission.dart`/`cast_protocol.dart` lcov 零未覆盖行；`go test -race -count=1 ./...` ok 40.3s；Swift 宿主 XCTest 33/33（含晚绑定首帧 PLAYING 测试）；`python3 scripts/build_ios.py` 整包真机构建成功（Runner.app 78.2MB + unsigned IPA）。
+- 用户问题 2 状态：Task 16（CastAVPlayerEngine 主线程状态机硬化+晚绑定）与 Task 17（健康自检卡+一键重绑）已交付并通过宿主 XCTest（`testLateBoundSurfaceReceivesLivePlayerAndPlayingSnapshotImmediately`）与 Dart widget 测试覆盖。真机复核（先投屏出声→离开→再进调试页，验证画面实时+徽标「播放中」+健康自检七项）留 Task 19a，需真机在手执行。
+- Files changed: lib/cast/cast_discovery.dart、lib/ui/cast/cast_sheets.dart、native/core/cast_lan_exit.go、native/core/cast_lan_exit_test.go、test/cast/{cast_discovery_mode,cast_discovery,cast_io_transport,cast_service}_test.dart、.trae/specs/ios-screen-cast/tasks.md。
+- 收尾：pbxproj/workspace 改动 `git restore`（无新 Swift 文件）；ios/Podfile.lock 保持 untracked。
+- Next steps：Task 19a 真机复核（投屏后再进调试页验证出画+播放中徽标+健康自检）；Task 19b 真实 DLNA 电视端到端（单播清扫发现→连接→投屏→Range 206→控制→断连清理）。
