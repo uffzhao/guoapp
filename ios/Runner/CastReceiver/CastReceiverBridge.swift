@@ -130,8 +130,50 @@ final class CastReceiverBridge: NSObject {
             registry.rebindAll()
             flushStatus()
             result(true)
+        case "playUrl":
+            handlePlayUrl(call, result: result)
         default:
             result(FlutterMethodNotImplemented)
+        }
+    }
+
+    /// Standalone URL playback for the debug page. The receiver validates the
+    /// URL and lifecycle state; failures map to stable channel error codes
+    /// that the Dart side translates into Chinese user-facing messages.
+    private func handlePlayUrl(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard let arguments = call.arguments as? [String: Any],
+              let url = arguments["url"] as? String else {
+            result(FlutterError(code: "CAST_INVALID_URL",
+                                message: "缺少播放地址参数",
+                                details: nil))
+            return
+        }
+        receiver.play(url: url) { outcome in
+            DispatchQueue.main.async {
+                switch outcome {
+                case .success:
+                    result(true)
+                case .failure(let error as CastVirtualReceiver.Lifecycle):
+                    switch error {
+                    case .invalidURL:
+                        result(FlutterError(code: "CAST_INVALID_URL",
+                                            message: "仅支持 http/https 播放地址",
+                                            details: nil))
+                    case .notRunning:
+                        result(FlutterError(code: "CAST_RECEIVER_NOT_RUNNING",
+                                            message: "虚拟电视未运行，请先启用接收器",
+                                            details: nil))
+                    case .alreadyStarting, .bindFailed:
+                        result(FlutterError(code: "CAST_RECEIVER_NOT_RUNNING",
+                                            message: "\(error)",
+                                            details: nil))
+                    }
+                case .failure(let error):
+                    result(FlutterError(code: "CAST_RECEIVER_NOT_RUNNING",
+                                        message: "\(error)",
+                                        details: nil))
+                }
+            }
         }
     }
 

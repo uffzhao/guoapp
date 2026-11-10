@@ -14,9 +14,13 @@ import Foundation
 public final class CastVirtualReceiver {
     public static let shared = CastVirtualReceiver()
 
-    public enum Lifecycle: Error {
+    public enum Lifecycle: Error, Equatable {
         case alreadyStarting
         case bindFailed(String)
+        /// A playback request arrived while the receiver was not running.
+        case notRunning
+        /// The supplied URL was missing or not an http/https resource.
+        case invalidURL
     }
 
     private enum Phase { case idle, starting, running, stopping }
@@ -192,6 +196,31 @@ public final class CastVirtualReceiver {
         ssdp = nil
         phase = .idle
         completion?()
+    }
+
+    // MARK: standalone URL playback (playUrl channel)
+
+    /// Loads and plays an arbitrary http(s) URL directly, bypassing SOAP.
+    /// Lets the debug page verify picture on its own after the cast sender
+    /// has torn its session down; the engine is never touched on failure.
+    public func play(url rawURL: String,
+                     metadata: String? = nil,
+                     completion: @escaping (Result<Void, Error>) -> Void) {
+        queue.async {
+            guard self.phase == .running, let engine = self.engine else {
+                completion(.failure(Lifecycle.notRunning))
+                return
+            }
+            guard let url = URL(string: rawURL),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                completion(.failure(Lifecycle.invalidURL))
+                return
+            }
+            engine.load(url: url, metadata: metadata)
+            engine.play()
+            completion(.success(()))
+        }
     }
 
     // MARK: HTTP / SOAP routing
