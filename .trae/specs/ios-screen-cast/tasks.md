@@ -204,6 +204,7 @@
 ### [ ] Task 10b: Multicast Networking entitlement 申请与配置
 - **Blocked By**: Apple Developer 账号审批（非自主可完成）；Info.plist 已占位 `NSBonjourServices=(_ssdp._udp)` 与 `NSLocalNetworkUsageDescription`。
 - **内容**: entitlement 下发后开启 Dart 多播发现（`enableLinkLocalMulticast`，Round 10 已留开关），真机验证本地网络隐私弹窗与 SSDP 多播收发。
+- **R21 衔接（2026-11-10）**: 本任务在 R21 被拆解落地——工程配置与原生权限通道见 **Task 14**，Dart 物理多播发现模式见 **Task 15**，审批与真机验证仍为外部阻塞，收口于 **Task 19**；本条保留作为历史索引，不单独关闭。
 
 ### [x] Task 10c: 局域网出口的 Dart 接线（Round 14 完成，真机端到端留 Task 10d）
 - **Depends On**: Task 10a（FFI 已就绪）、Task 10b（仅真机端到端验证依赖；接线与单测可先交付）
@@ -215,6 +216,7 @@
 ### [ ] Task 10d: 真机 DLNA 电视端到端联调（TR-10.2）
 - **Blocked By**: 真实智能电视硬件 + Task 10b/10c
 - **内容**: 同 WiFi 下发现、连接、出画有声、Seek/播放暂停/下一集/音量、断开全链路；电视端 Range/206 拉流验证。
+- **R21 衔接（2026-11-10）**: Task 12（手动地址，R19）已解除本任务对 10b 的依赖；R21 起本任务的验收矩阵与证据要求由 **Task 19** 承接（含手动地址/多播两条路径），本条保留作为历史索引，不单独关闭。
 
 ### [x] Task 10e: BDLE（乐播）/AirPlay 协议评估（Round 15 完成，纯案头调研、零代码）
 - **决策（结论先行）**：DLNA 保留为零授权费基线（已建成）；大陆真机覆盖与 Seek/音量可靠性以**乐播 LBLelinkKit 发送端-推送 SDK** 为主、DLNA 兜底，未来统一收敛到 `CastTransport` 抽象（**有条件 GO**，前置：商务报价、Multicast entitlement=Task 10b、真机 POC=Task 10d，落地见新增 Task 10g）。**否决**自研 AirPlay 接收端、Google Cast、Miracast、DIAL；**AirPlay 发送端列 P2 延后**。
@@ -340,3 +342,97 @@
   4. 面板错误条原样显示英文。
 - **Notes** (optional):
   - 修复方向（专项 TDD 会话）：在 CastService 边界把取消/超时类 AppFailure 归一到中文文案（如「网络不佳，投屏连接中断，请重试」），并补单测覆盖 cancel/timeout/普通失败三类映射；与 CENC spec Issue 2（`mdat_read:canceled` 误记 decrypt_failed）同属「取消语义分类」族，可合并设计。
+
+---
+
+# R21 增补（2026-11-10）：真实 DLNA 设备多播发现/投屏 + 虚拟电视出画缺陷修复
+
+> 背景：R1–R20 的 loopback 闭环已全部交付（381/381 测试、cast 模块零未覆盖行）。本轮两个真机问题：① iOS 现状只探 loopback（`defaultSsdpTargetsForPlatform()` 与 `enableLinkLocalMulticast ?? !Platform.isIOS` 双重默认），工程无 .entitlements 文件、pbxproj 无 `CODE_SIGN_ENTITLEMENTS`，真实电视永远不会被发现；② 投屏后有声但后进调试页显示「已停止/无画面」。静态排查确认的缺陷候选：`CastAVPlayerEngine` 的 `item.status` KVO 闭包在 AVFoundation 内部队列触发，`handleItemStatus` 跨线程读写 `wantsToPlay` 并在非主线程调 `player.play()`，与 main 队列的 `load()/play()` 存在数据竞争，readyToPlay 早于 Play 时状态会被楔成 STOPPED。所有任务遵循 RED→GREEN TDD，新增 Dart 代码 lcov 零未覆盖行，质量门基线：analyze 0 issue / flutter test 381 全绿 / go test -race 绿。
+
+## [ ] Task 14: iOS Multicast entitlement 工程化与原生局域网权限通道
+- **Priority**: high
+- **Depends On**: Task 1（brownfield 基线已满足）
+- **Description**:
+  - 新增 `ios/Runner/Runner.entitlements`，声明 `com.apple.developer.networking.multicast = true`（不塞其他无关 key）。
+  - 经 `ios/Flutter/Debug.xcconfig`、`ios/Flutter/Release.xcconfig` 增加 `CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements` 注入，**不改 pbxproj、不提交 Podfile.lock**（遵守 AGENTS.md 约定；实施前先确认两个 xcconfig 对 Generated.xcconfig 的 include 结构）。
+  - 新增 Swift `CastLanPermissionChannel.swift`（MethodChannel `duanju/cast-lan-permission`，在 AppDelegate 与现有 `duanju/device` 同范式注册）：`capabilities()` 返回 `{multicastEntitlement: bool, localNetwork: undetermined|granted|denied}`；entitlement 生效与否读内嵌 entitlement/可运行时探测；本地网络授权用一次受控的 link-local 探测触发系统弹窗并回传结果（Apple 无直接授权查询 API，采用 NWConnection 探测范式）。
+  - 新增 `lib/cast/cast_lan_permission.dart`：权限状态枚举、通道封装（可注入 MethodChannel）、Android 平台恒报 entitled+granted 的平台中立实现。
+  - 文档化 Apple Developer 门户申请步骤（App ID `com.duanju.duanjuApp` → Multicast Networking capability → Account Holder 提交、等待人工审批）；审批未落地期间通过 xcconfig 开关/撤回本地 entitlement 文件保证主干可签名构建（具体合入策略见 spec Open Question，实施轮次先做只读确认再落盘）。
+- **Acceptance Criteria Addressed**: AC-12、AC-13（程序化部分）
+- **Test Requirements**:
+  - `programmatic` TR-14.1: Dart 权限模型对 entitlement×localNetwork×platform 全组合映射正确，假通道覆盖 undetermined/granted/denied/缺失字段兜底
+  - `programmatic` TR-14.2: Swift 通道 handler 在 macOS harness 范式下返回结构正确的 payload（无真机依赖的原生单测）
+  - `programmatic` TR-14.3: 无 entitlement 文件时构建链仍可走通（xcconfig 开关双向验证），`flutter analyze`/全量测试不回归
+  - `human-judgment` TR-14.4: 真机首次物理扫描弹出本地网络隐私弹窗且文案来自 Info.plist（留 Task 19 取证）
+- **Notes**: 门户审批是唯一外部阻塞；所有 Dart/Swift 代码先于审批交付并被测试覆盖。
+
+## [ ] Task 15: Dart 物理局域网 SSDP 发现模式与权限降级 UX
+- **Priority**: high
+- **Depends On**: Task 14
+- **Description**:
+  - `lib/cast/cast_discovery.dart`：新增纯函数 `selectDiscoveryMode(...)`（输入平台、entitlement、本地网络授权、调试 override），输出 `loopbackOnly | physicalLan`；`IoCastSsdpTransport` 支持 physical 模式——绑 `InternetAddress.anyIPv4`、单 socket 同时探测多播 `239.255.255.250:1900` 与 loopback `127.0.0.1:19001`、`joinMulticast` 加入多播组以接收电视主动 NOTIFY；无授权时维持现 loopback-only 行为（R10 socket 饥饿防护：绝不无 entitlement 发多播）。
+  - 生产接线：`CastDiscovery`/`CastService` 接受可注入的 mode provider（默认接 Task 14 权限通道），替换当前无参默认工厂的硬默认；NOTIFY 与 M-SEARCH 应答共用 `_onReply` 解析路径，补 NOTIFY 报文（NTS/NT + LOCATION）单测。
+  - `lib/ui/cast/cast_sheets.dart`：扫描空态按权限状态给中文引导（未授权→「去设置开启本地网络」；entitlement 缺失→保留手动地址提示）；重扫不重复弹授权窗；「手动输入地址」footer 保持常驻。
+  - 真实电视与虚拟电视同窗共存、UDN 去重沿用现有 `_seenLocations`/设备合并逻辑。
+- **Acceptance Criteria Addressed**: AC-11（程序化部分）、AC-12、AC-13
+- **Test Requirements**:
+  - `programmatic` TR-15.1: 模式选择真值表——iOS 三条件全真才 physical；Android 恒 physical；任一缺失回退 loopbackOnly；override 仅调试路径生效
+  - `programmatic` TR-15.2: 记录型假 socket 断言 physical 模式绑 0.0.0.0、对两个 target 各发一次 M-SEARCH、调用 joinMulticast；loopback 模式零多播探针（与 R16 既有断言对齐）
+  - `programmatic` TR-15.3: NOTIFY datagram 可解析为设备并入列表；扫描窗口 4s 正常结束不挂起
+  - `programmatic` TR-15.4: widget 测试覆盖权限空态文案、重扫与手动入口可达性
+  - `human-judgment` TR-15.5: 真机真电视发现留 Task 19
+- **Notes**: 不改动 Go 出口组件；数据面（castLanStart/Open）已在 10a/10c/13 备妥。
+
+## [/] Task 16: CastAVPlayerEngine 主线程状态机硬化与晚绑定回归（问题 2 核心修复，无外部阻塞，建议首个实施）
+- **Priority**: high
+- **Depends On**: 无（可与 Task 14 并行，建议 R21 第一轮即做）
+- **Description**:
+  - `ios/Runner/CastReceiver/CastAVPlayerEngine.swift`：所有 KVO 闭包（item.status、duration、timeControlStatus、rate）统一切主线程执行；`wantsToPlay` 收敛为主线程独占状态，消除跨线程数据竞争；复核 `handleItemStatus` 的 transitioning→stopped 条件，保证 Play 意图存在期间任何 readyToPlay/failed 抖动都不会楔死 STOPPED（沿用 Round 10 已有的 wantsToPlay 重断言思路，但把并发语义补正确）。
+  - `CastReceiverBridge.addView` 晚绑定路径补原生回归：接收器无头运行中 load+play 后再注册 PlatformView，断言新视图拿到当前 activeEngine 的 player 且首帧 update 即 PLAYING snapshot。
+  - 排查并（如取证确认）修复 `playerLayer` 晚挂载黑帧：必要时在 attach 时显式 `setNeedsLayout`/校验 `videoContainer.bounds` 非零后再赋 layer.player。
+- **Acceptance Criteria Addressed**: AC-14
+- **Test Requirements**:
+  - `programmatic` TR-16.1: 确定性复现「readyToPlay 早于 Play」时序，断言最终状态为 PLAYING 且不出现 STOPPED 楔死（原生测试，队列/时序可注入）
+  - `programmatic` TR-16.2: 无头播放→晚挂载视图→player 绑定与 snapshot 正确；视图 dispose 后 bridge 弱表无残留
+  - `programmatic` TR-16.3: Dart 现有 381 测试零回归；Swift 改动不影响接收器协议层既有测试
+  - `human-judgment` TR-16.4: 真机复现用户原路径（先投屏出声→再进调试页），画面实时、徽标「播放中」，留 Task 19a 取证
+- **Notes**: 根因以运行时取证为准（spec AC-14 已要求不静态臆断）；若真机证据指向其他主因（如 Dart `_running` 事件时序），按证据调整修复点但测试目标不变。
+
+## [ ] Task 17: 播放健康自检卡、一键画面重绑与控制面板直达入口
+- **Priority**: high
+- **Depends On**: Task 16
+- **Description**:
+  - Swift 侧 `CastReceiverBridge` 增 MethodChannel 方法：`playbackHealth`（engine 挂载、currentItem 存在、item.status、timeControlStatus、各存活 view 的 `playerLayer.isReadyForDisplay` 与 layer 尺寸、2s 采样位置是否推进）与 `rebindViews`（对所有存活视图重绑当前 player 并立即 flushStatus）。
+  - `lib/cast/virtual_receiver_host.dart` 增对应封装与 `CastPlaybackHealth` 模型；`virtual_tv_debug_page.dart` 增「播放自检」卡（七项信号中文展示）与「重新绑定画面」按钮（仅运行中可用）。
+  - `lib/ui/cast/cast_sheets.dart` 控制面板增「查看虚拟电视」入口（`castVirtualReceiverSupported` 门控，iOS-only），经 Navigator 推 `VirtualTvDebugPage`；断言导航不触发 cast disconnect/dispose、轮询与电视播放不受影响。
+- **Acceptance Criteria Addressed**: AC-15、AC-16
+- **Test Requirements**:
+  - `programmatic` TR-17.1: 健康 payload 全字段映射/缺省兜底单测（假通道）
+  - `programmatic` TR-17.2: widget 测试——自检卡七项渲染、重绑按钮调用记录与禁用态、异常态中文提示
+  - `programmatic` TR-17.3: 面板入口导航测试：点击后推入调试页且 CastService 无 stop/disconnect/轮询取消调用；Android 门控不显示
+  - `human-judgment` TR-17.4: 真机黑帧→重绑恢复出画的人工复核（Task 19a）
+
+## [ ] Task 18: 虚拟电视接收器冷启动幂等自举
+- **Priority**: medium
+- **Depends On**: Task 16
+- **Description**:
+  - 在应用启动钩子（AppScope 初始化层，具体挂载点见 spec Open Question）读取 `LocalStore.castVirtualReceiver`：为 true 时经 `VirtualReceiverHost.start()` 幂等拉起接收器（native start 本身已幂等），失败只写 DiaryService 诊断、不崩溃、不做高频重试；为 false 时零调用、零端口。
+  - 调试页既有 `_reconcile` 保留作为二级保险；默认安装仍关闭，端口暴露面不超出用户显式开关承诺。
+- **Acceptance Criteria Addressed**: AC-18
+- **Test Requirements**:
+  - `programmatic` TR-18.1: flag 开→启动钩子恰好调用一次 start；flag 关→零调用；start 返回 false/抛错时无未捕获异常且有诊断记录
+  - `programmatic` TR-18.2: 重复初始化（热重载/多钩子）不产生重复 start 调用与重复监听
+  - `human-judgment` TR-18.3: 真机杀进程重启后播放页 TV 可直接发现虚拟电视（Task 19a 顺带取证）
+
+## [ ] Task 19: 真机验收——无头投屏晚绑定复核（19a）与真实 DLNA 电视 TR-10.2（19b，外部阻塞）
+- **Priority**: high
+- **Depends On**: Task 15、Task 16、Task 17（19a 仅需 16/17；19b 另需 Task 14 审批与真实硬件）
+- **Description**:
+  - **19a（无外部阻塞，真机在手即可做）**：iPhone `00008110-001A40DA01D9401E` 上走用户原路径——开启虚拟电视后离开调试页 → 播放页 TV 投屏 → 确认出声 → 重新进入调试页，取证：健康自检七项信号、徽标「播放中」、位置推进、截图/录屏、`isReadyForDisplay=true`；再验 Task 18 冷启动自举与「查看虚拟电视」入口。证据落 gitignored `build/verify/cast-ios/r21/`。
+  - **19b（外部阻塞）**：同 WiFi 真实 DLNA 电视，两条路径分别验收——(i) Task 12 手动地址路径（不依赖 entitlement，硬件到位即可先做）；(ii) Task 15 多播自动发现路径（需 Apple 审批落地）。矩阵沿用 TR-10.2：发现/连接/出画发声、Range 206、Seek ±2s、播放暂停、下一集、音量 ±3、断开令牌撤销与出口关停（Task 13 守卫）、非标准端口兼容性（spec Assumptions 风险项）。
+- **Acceptance Criteria Addressed**: AC-11（人工部分）、AC-14（人工部分）、AC-17
+- **Test Requirements**:
+  - `programmatic` TR-19.1: 19a 健康报告 JSON 与截图归档，关键信号全部符合预期
+  - `programmatic` TR-19.2: 19b 出口日志含电视源 IP 的 200/206 请求与 Range 头；断开后 grants 清空、监听关闭、cast-owned 会话 release 计数正确
+  - `human-judgment` TR-19.3: 电视端实拍出画/遥控响应；权限弹窗允许/拒绝两态各走一遍
+- **Notes**: 19b 未具备条件前保持 `[ ]` 不得推测关闭；19a 是 R21 首个可闭环的真机验收，建议与 Task 16 同轮或次轮完成。

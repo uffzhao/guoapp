@@ -306,3 +306,15 @@
 - Files changed: test/cast/cast_service_test.dart、test/ui/cast/virtual_tv_debug_page_test.dart、AGENTS.md、.trae/specs/ios-screen-cast/{tasks,progress}.md（仅测试与文档；零生产代码改动）。
 - 收尾：无 pbxproj/workspace 改动；ios/Podfile.lock 保持 untracked。
 - Next steps：10b/10d/10g 仍外部阻塞。真机 iPhone（00008110-001A40DA01D9401E）在手，后续会话可选做 Task 11（断开续播）与 Task 12（手动地址，可对 127.0.0.1:18080 虚拟电视走完全部手动路径）的真机 loopback 冒烟补证；具备同 WiFi 真电视时按 Task 12 手动地址路径在无 Multicast entitlement 条件下执行 TR-10.2，本轮补齐的清理守卫测试为该路径的资源不泄漏提供单测背书。
+
+## Round 21（Spec Phase，规划轮，零生产代码改动）
+
+- 输入：用户两个真机问题——① iOS 无法发现真实 DLNA 电视，要求实现真正的搜索/发现/投屏并落实局域网组播权限；② 投屏后只听到声音，播放页仍是本机播放器画面，再进「投屏虚拟电视」显示已停止/看不到画面，要求能在该页验证视频在播。
+- 现状核查（只读）：
+  - 问题1：`cast_discovery.dart` 双重硬默认锁死 loopback——`defaultSsdpTargetsForPlatform()` iOS 仅返回 `127.0.0.1:19001`，`IoCastSsdpTransport.create` 默认 `enableLinkLocalMulticast ?? !Platform.isIOS`（iOS=false），生产 `CastDiscovery()` 用无参工厂无任何多播接线；全仓无 `joinMulticast` 调用（发现模型靠 M-SEARCH 单播应答，Android R16 已验证）；`ios/` 下不存在任何 .entitlements，pbxproj 无 `CODE_SIGN_ENTITLEMENTS`（自动签名、Team 3MF33VYS33）；Info.plist 已有 NSLocalNetworkUsageDescription、NSBonjourServices(_ssdp._udp)、NSAllowsLocalNetworking。数据面已就绪：Go `cast_lan_exit.go` 用 net.InterfaceAddrs 枚举真实 LAN IP，CastService LAN 分支（castLanStart/Open/grant/SetAVTransportURI）R14/R20 已建成且单测全覆盖；Task 12 手动地址路径可不依赖 entitlement 直连真电视。
+  - 问题2：bridge 晚绑定代码路径（addView 绑 currentPlayer + 最新 snapshot）静态看正确但无原生测试覆盖；确认一个真实缺陷候选——`CastAVPlayerEngine` 的 item.status KVO 闭包在 AVFoundation 内部队列触发，`handleItemStatus` 跨线程读写 `wantsToPlay` 且非主线程调 `player.play()`，与 main 队列 load/play 块竞争；readyToPlay 早于 Play 到达时状态机显式把 transitioning 改写为 STOPPED，可解释「有声但徽标已停止」。Dart 侧 `_running` 靠 EventChannel onListen 即时事件翻转，另有页面初帧 idle 窗口；无控制面板直达调试页入口（需 我的→设置→诊断 三级导航）；冷启动不自举接收器（flag 开但接收器未起的无头歧义）。
+  - 工程注入方案：`ios/Flutter/Debug.xcconfig`/`Release.xcconfig` 已存在且被 pbxproj baseConfigurationReference 引用，可用 xcconfig 设 CODE_SIGN_ENTITLEMENTS，遵守「不提交 pbxproj」约定。
+- 规划产出：spec.md 增 G8/G9、FR-14~18、NFR-7/8、AC-11~18（8 条新验收标准，标注 programmatic/human-judgment 与外部阻塞）、3 条新 Open Question（门户申请人/合入策略、冷启动挂载点、自检卡可见范围）、Critical Files 增补 5 项；tasks.md 追加 Task 14~19（14 entitlement+权限通道、15 物理多播发现模式与降级 UX、16 引擎主线程硬化+晚绑定回归[建议首个实施、无外部阻塞]、17 健康自检+重绑+面板直达、18 冷启动自举、19 真机验收 19a 无阻塞/19b 外部阻塞），并给 10b/10d 加 R21 衔接注记（保留历史不关闭）。
+- 关键决策：物理多播启用三条件全真门控（iOS 平台判定 + entitlement 生效 + 本地网络 granted），缺一律回退 loopback-only（R10 socket 饥饿教训）；entitlement 审批是唯一外部阻塞，代码与测试先行交付；问题 2 修复以运行时取证确认为准，Task 17 的健康自检同时作为取证工具；19b 未满足条件前保持 [ ] 不推测关闭。
+- Files changed: 仅 `.trae/specs/ios-screen-cast/{spec,tasks,progress}.md`；零源码/Go/Swift/工程文件改动；工作树仍只有 untracked ios/Podfile.lock。
+- Next steps：实施轮建议先做 Task 16（无外部阻塞、直接修问题 2），并行可启 Task 14；用户侧需确认 Apple Developer 门户 Multicast capability 申请人与审批排期；真机 19a 验收随时可在在手 iPhone 上执行。
