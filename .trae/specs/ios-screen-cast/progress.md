@@ -419,3 +419,20 @@
   - 问题 2（有声无画/后进页显示已停止）：Task 16（CastAVPlayerEngine 全部 KVO 闭包切主线程、`CastPlaybackStateMachine` 纯值状态机消除 `wantsToPlay` 数据竞争与 readyToPlay 早于 Play 的 STOPPED 楔死、`CastReceiverViewRegistry` 晚绑定首帧即活 player）、Task 17（playbackHealth 七项自检卡 + rebindViews 一键重绑）、Task 18（冷启动幂等自举）已交付，Swift 宿主 XCTest 33/33 覆盖状态机竞态与晚绑定。本轮 Issue 4 让用户可从控制面板直达调试页验证。真机复核（Task 19a）待设备连接。
 - Next steps：真机 iPhone 连接后执行 Task 19a（无头投屏晚绑定复核：先投屏出声→再进调试页看画面/徽标/健康自检）与 19b（真实 DLNA 电视端到端：单播清扫发现/手动地址连接/Range 206/seek/暂停播放/下一集/音量/断开令牌撤销）；Apple Multicast entitlement 审批落地后 physicalLan 多播路径自动接管。
 
+
+## Round 29（Implementation，问题 2 根因修复：移除 CastAVPlayerEngine 冗余 rate KVO）
+
+- 任务选择：承接用户问题 2（投屏后有声但进虚拟电视页显示已停止/无画面）。R22 Task 16 已把所有 KVO 闭包切回主线程并引入纯值状态机，但真机症状仍存在。静态复盘 `CastAVPlayerEngine` 发现除 `statusObserver`（观察 `\.timeControlStatus`）外，还有一个 `rateObserver`（观察 `\.rate`），其闭包内读取 `player.timeControlStatus` 并派发 `handleTimeControl`——这是「声音正常但 UI 显示 stopped」的真正根因。
+- 根因分析：`play()` 在主线程调用 `intentPlay()` 把 snapshot 置为 PLAYING，紧接着 `player.play()` 触发 AVFoundation 内部状态过渡。`rateObserver` 的 KVO 回调在 AVFoundation 私有队列到达时，`timeControlStatus` 可能仍短暂报告 `.paused`（rate 从 0→1 的过渡窗口期），随后 `DispatchQueue.main.async` 回主线程调用 `handleTimeControl(.paused)`，把刚设好的 PLAYING 覆盖回 PAUSED——声音继续（AVPlayer 实际在播），但 UI/健康自检读到 PAUSED/STOPPED。`statusObserver` 观察 `\.timeControlStatus` 本身已覆盖全部 play/pause/waiting 转换（rate 跨 0/1 时 timeControlStatus 必变），`rateObserver` 完全冗余且引入 stale-read 竞态。
+- 修复（纯 Swift，单文件）：删除 `CastAVPlayerEngine` 的 `rateObserver` 属性、`init()` 中的 `player.observe(\.rate, ...)` 注册、`teardown()` 中的 `self.rateObserver?.invalidate()`；保留 `statusObserver`（`\.timeControlStatus`）作为 transport 状态唯一信源。加注释说明删除理由。
+- 质量门全绿：
+  - `scripts/run_cast_receiver_host_tests.sh` 33/33（CastAVPlayerEngine 在 PRODUCTION_FILES 内，随包编译）
+  - `swiftc -typecheck` CastReceiver 全 10 文件（含 Flutter 依赖的 Bridge/PlatformView）通过
+  - `flutter analyze` 0 issue
+  - `flutter test --dart-define=DISABLE_REMOTE_IMAGES=true` 472/472
+  - `cd native && go test -race -count=1 ./...` ok 40.0s
+- 提交：`3b9bbcc fix(cast): remove redundant rate observer that clobbered PLAYING state`（仅 `ios/Runner/CastReceiver/CastAVPlayerEngine.swift`，+6/-6）。pbxproj/workspace 的 pod 集成噪声已 `git restore`，Podfile.lock 保持 untracked。
+- 两个用户问题的当前状态：
+  - 问题 1（真实 DLNA 发现）：Task 14/15/20 代码全部交付——`selectDiscoveryMode` 按 entitlement×本地网络授权双门禁选择 `loopbackOnly`/`physicalLanUnicast`（单播 /24 清扫，仅需本地网络授权、不需 multicast entitlement）/`physicalLan`（双门禁通过，多播+清扫）；手动输入地址（Task 12）完全绕开 SSDP。真机发现待 iPhone 连接后执行 Task 19b。
+  - 问题 2（有声无画/后进页 stopped）：Task 16（主线程状态机+晚绑定）+ Task 17（健康自检+一键重绑）+ Task 18（冷启动自举）+ 本轮 rateObserver 移除。真机复核（先投屏出声→离开→再进调试页，验证画面实时+徽标「播放中」+健康自检七项）待设备连接后执行 Task 19a。
+- Next steps：物理 iPhone `00008110-001A40DA01D9401E` 连接后执行 Task 19a（虚拟电视出画复核，含本轮 rateObserver 修复效果）与 19b（真实 DLNA 电视端到端：单播清扫发现/手动地址连接/Range 206/seek/暂停播放/下一集/音量/断开令牌撤销）。Apple Multicast entitlement 审批落地后 physicalLan 多播路径自动接管，单播清扫继续作为多播被隔离网络的兜底。

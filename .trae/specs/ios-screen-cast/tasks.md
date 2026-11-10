@@ -417,6 +417,7 @@
   - 测试基建（随仓库提交）：`ios/CastReceiverHostTests/` SwiftPM 包（Package.swift + 两个 XCTest 文件，Sources/.build gitignored）+ `scripts/run_cast_receiver_host_tests.sh`（每次从 `ios/Runner/CastReceiver` 拷 8 个 Flutter-free 生产文件后 `swift test`）。**23/23 通过**：状态机 17 例（ready 早于 Play 不楔死、Play 早于 ready 的重断言、failed 闪烁保持 TRANSITIONING、暂停/停止对迟到 KVO 的粘性、位置/时长/音量边界、换集重置、teardown）+ 注册表 6 例（晚绑定首帧即活 player+PLAYING、remove 解绑、弱表 dispose 无残留、rebindAll/flush 广播、detachAll）。
   - 回归：旧 gitignored harness 重新拷贝 8 文件 `swift build` 成功，`flutter test build/verify/cast-receiver-macos/probe_test.dart` 4/4（真实 Dart 发送端打真实 Swift 协议栈）；iOS 模拟器 `swiftc -typecheck`（含 Flutter 依赖的 Bridge/PlatformView 全 10 文件）OK；`flutter analyze` 0 issue；`flutter test` 381/381（零 Dart 生产改动）；`go test -race` ok 40.7s。pbxproj 仅 8 行纯增量文件引用（DCAA/DCAB …09/10），无签名/工作区改动。
   - TR-16.4 真机人眼复核（先投屏出声→再进调试页看画面与「播放中」徽标）随 Task 19a 取证。
+  - **Round 29 增补（rateObserver 移除）**：R22 重构后仍保留了 `rateObserver`（观察 `\.rate`），其闭包读取 `player.timeControlStatus` 并派发 `handleTimeControl`——在 `play()` 刚调用后的过渡窗口期，`timeControlStatus` 可短暂报告 `.paused`，把 `intentPlay()` 刚设的 PLAYING 覆盖回 PAUSED，造成「有声但 UI 显示 stopped」。`statusObserver`（`\.timeControlStatus`）已覆盖全部 play/pause/waiting 转换，`rateObserver` 冗余且引入 stale-read 竞态，故删除（`3b9bbcc`，仅 CastAVPlayerEngine.swift +6/-6）。Swift 宿主 XCTest 33/33、swiftc typecheck、flutter analyze 0 issue、flutter test 472/472、go test -race ok。
 
 ## [x] Task 17: 播放健康自检卡、一键画面重绑与控制面板直达入口
 - **Priority**: high
