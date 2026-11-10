@@ -1,4 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import '../diary_service.dart';
+import '../local_store.dart';
 
 /// Channel names shared with the iOS CastReceiverBridge.
 const String castReceiverMethodChannel = 'duanju/cast-receiver';
@@ -116,6 +120,41 @@ class VirtualReceiverHost {
   /// fresh status snapshot. Recovery action for the "audio plays but the
   /// picture is stale / shows stopped" late-mount symptom.
   Future<void> rebindViews() => _methodChannel.invokeMethod<void>('rebindViews');
+}
+
+/// Starts the on-device virtual TV receiver at app startup when the user has
+/// enabled it in settings (LocalStore.castVirtualReceiver).
+///
+/// Idempotent: checks [VirtualReceiverHost.isRunning] before
+/// [VirtualReceiverHost.start], so repeated invocations (hot reload / retry
+/// after a bootstrap failure) never issue duplicate `start` calls or duplicate
+/// native listeners. The native `start` is itself idempotent, but the
+/// `isRunning` guard keeps the Dart side from making redundant channel calls.
+///
+/// Failures are swallowed and logged via [DiaryService] — a receiver startup
+/// problem must never crash the app or block the bootstrap flow.
+///
+/// No-ops on non-iOS platforms (the Swift receiver + MethodChannel only exist
+/// on iOS) and when the user has not enabled the virtual receiver.
+Future<void> bootVirtualReceiverIfEnabled({
+  required LocalStore store,
+  required VirtualReceiverHost host,
+  void Function(String message)? log,
+}) async {
+  if (defaultTargetPlatform != TargetPlatform.iOS) return;
+  if (!store.castVirtualReceiver) return;
+  final logger = log ?? DiaryService.add;
+  try {
+    if (await host.isRunning()) return;
+    final ok = await host.start();
+    logger(
+      ok
+          ? '[Cast] 虚拟电视接收器冷启动成功'
+          : '[Cast] 虚拟电视接收器冷启动失败：原生返回 false',
+    );
+  } catch (error) {
+    logger('[Cast] 虚拟电视接收器冷启动异常：$error');
+  }
 }
 
 /// AV engine + render-layer health snapshot returned by [playbackHealth].

@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app_device.dart';
+import 'cast/virtual_receiver_host.dart';
 import 'core_bridge.dart';
 import 'diary_service.dart';
 import 'local_files.dart';
@@ -73,6 +74,7 @@ class _AppBootstrapState extends State<AppBootstrap>
   LocalStore? store;
   Object? error;
   late AppDevice device = widget.device;
+  bool _castReceiverBootstrapped = false;
 
   @override
   void initState() {
@@ -127,6 +129,16 @@ class _AppBootstrapState extends State<AppBootstrap>
         LocalFiles(Directory(path.join(support.path, 'store'))),
       );
       if (!mounted) return;
+      if (!_castReceiverBootstrapped) {
+        _castReceiverBootstrapped = true;
+        // Idempotent cold-start of the on-device virtual TV receiver. Errors
+        // are swallowed inside bootVirtualReceiverIfEnabled; the debug page's
+        // _reconcile is the secondary safety net.
+        await bootVirtualReceiverIfEnabled(
+          store: local,
+          host: VirtualReceiverHost(),
+        );
+      }
       setState(() {
         store = local;
         repository.access = local;

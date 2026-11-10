@@ -438,7 +438,7 @@
   - 质量门：`flutter analyze` 0 issue；全量 `flutter test` 431/431（Round 24 基线 417 +14）；`virtual_receiver_host.dart` 与 `virtual_tv_debug_page.dart` lcov 零未覆盖行；`go test -race` ok 40.5s；Swift 宿主 XCTest 33/33；`swiftc -typecheck` CastReceiver 全文件通过。
   - **TR-17.1/17.2 完成**；TR-17.3（控制面板「查看虚拟电视」直达入口）拆为 Issue 4 后续实施（不影响用户「进调试页验证播放」主路径——已可经设置→诊断进入）；TR-17.4 真机黑帧→重绑恢复出画随 Task 19a 取证。
 
-## [ ] Task 18: 虚拟电视接收器冷启动幂等自举
+## [x] Task 18: 虚拟电视接收器冷启动幂等自举（Round 27 完成，TR-18.3 真机留 Task 19a）
 - **Priority**: medium
 - **Depends On**: Task 16
 - **Description**:
@@ -449,6 +449,11 @@
   - `programmatic` TR-18.1: flag 开→启动钩子恰好调用一次 start；flag 关→零调用；start 返回 false/抛错时无未捕获异常且有诊断记录
   - `programmatic` TR-18.2: 重复初始化（热重载/多钩子）不产生重复 start 调用与重复监听
   - `human-judgment` TR-18.3: 真机杀进程重启后播放页 TV 可直接发现虚拟电视（Task 19a 顺带取证）
+- **完成证据（Round 27，Dart，零 Go/Swift 改动）**：
+  - `lib/cast/virtual_receiver_host.dart`：新增顶层函数 `bootVirtualReceiverIfEnabled({required LocalStore store, required VirtualReceiverHost host, void Function(String)? log})`——非 iOS 或 flag 关直接返回（零通道调用）；flag 开时先 `host.isRunning()` 幂等守卫，未运行才 `host.start()`；`start` 返回 false 或抛异常一律吞掉并经 `DiaryService.add` 记录「冷启动失败/异常」，绝不向上抛。`log` 参数可注入（默认 `DiaryService.add`），便于单测断言诊断记录。
+  - `lib/main.dart`：`_AppBootstrapState` 新增 `_castReceiverBootstrapped` 守卫；`_initialize()` 在 `LocalStore.open` 成功后、`setState` 前调用一次 `bootVirtualReceiverIfEnabled(store: local, host: VirtualReceiverHost())`，重试路径（`onRetry`）因守卫不会重复触发。错误被函数内部吞掉，不影响 bootstrap 主流程。
+  - 测试：`test/cast/virtual_receiver_host_test.dart` 新增 `bootVirtualReceiverIfEnabled` 组 8 例——flag 开→isRunning+start 各一次；flag 关→零通道调用；non-iOS→零通道调用；start 返回 false→诊断含「失败」且不抛；start 抛 PlatformException→诊断含「异常」且 completes；isRunning=true→跳过 start；重复调用→start 仅一次；默认 DiaryService 日志落 `DiaryService.entries`。
+  - 质量门：`flutter analyze` 0 issue；全量 `flutter test --coverage` 470/470（Round 26 基线 462 +8）；`virtual_receiver_host.dart` lcov 零未覆盖行。
 
 ## [ ] Task 19: 真机验收——无头投屏晚绑定复核（19a）与真实 DLNA 电视 TR-10.2（19b，外部阻塞）
 - **Priority**: high

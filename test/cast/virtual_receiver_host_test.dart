@@ -1,6 +1,10 @@
 import 'package:duanju_app/cast/virtual_receiver_host.dart';
+import 'package:duanju_app/diary_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/fakes.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -258,6 +262,154 @@ void main() {
       mockStatusStream();
       final host = VirtualReceiverHost();
       expect(identical(host.status, host.status), isTrue);
+    });
+  });
+
+  group('bootVirtualReceiverIfEnabled', () {
+    setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.iOS);
+    tearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      messenger.setMockMethodCallHandler(methodChannel, null);
+    });
+
+    test('flag on checks isRunning then starts exactly once', () async {
+      final store = await openStore({'castVirtualReceiver': true});
+      setMethodHandler((call) {
+        if (call.method == 'isRunning') return false;
+        if (call.method == 'start') return true;
+        return null;
+      });
+
+      await bootVirtualReceiverIfEnabled(
+        store: store,
+        host: VirtualReceiverHost(),
+      );
+
+      expect(calls.map((c) => c.method), ['isRunning', 'start']);
+    });
+
+    test('flag off never touches the receiver channel', () async {
+      final store = await openStore(const {});
+      setMethodHandler((_) => throw StateError('should not be called'));
+
+      await bootVirtualReceiverIfEnabled(
+        store: store,
+        host: VirtualReceiverHost(),
+      );
+
+      expect(calls, isEmpty);
+    });
+
+    test('non-iOS platform never touches the receiver channel', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final store = await openStore({'castVirtualReceiver': true});
+      setMethodHandler((_) => throw StateError('should not be called'));
+
+      await bootVirtualReceiverIfEnabled(
+        store: store,
+        host: VirtualReceiverHost(),
+      );
+
+      expect(calls, isEmpty);
+    });
+
+    test('start returning false is logged and does not throw', () async {
+      final store = await openStore({'castVirtualReceiver': true});
+      final logs = <String>[];
+      setMethodHandler((call) {
+        if (call.method == 'isRunning') return false;
+        if (call.method == 'start') return false;
+        return null;
+      });
+
+      await bootVirtualReceiverIfEnabled(
+        store: store,
+        host: VirtualReceiverHost(),
+        log: logs.add,
+      );
+
+      expect(calls.map((c) => c.method), ['isRunning', 'start']);
+      expect(logs, hasLength(1));
+      expect(logs.single, contains('失败'));
+    });
+
+    test('start throwing is logged and does not throw', () async {
+      final store = await openStore({'castVirtualReceiver': true});
+      final logs = <String>[];
+      setMethodHandler((call) {
+        if (call.method == 'isRunning') return false;
+        if (call.method == 'start') throw PlatformException(code: 'X');
+        return null;
+      });
+
+      await expectLater(
+        bootVirtualReceiverIfEnabled(
+          store: store,
+          host: VirtualReceiverHost(),
+          log: logs.add,
+        ),
+        completes,
+      );
+      expect(logs, hasLength(1));
+      expect(logs.single, contains('异常'));
+    });
+
+    test('already-running receiver skips start (idempotent)', () async {
+      final store = await openStore({'castVirtualReceiver': true});
+      setMethodHandler((call) {
+        if (call.method == 'isRunning') return true;
+        if (call.method == 'start') {
+          throw StateError('start must not be called when already running');
+        }
+        return null;
+      });
+
+      await bootVirtualReceiverIfEnabled(
+        store: store,
+        host: VirtualReceiverHost(),
+      );
+
+      expect(calls.map((c) => c.method), ['isRunning']);
+    });
+
+    test('repeated calls while running never issue a second start', () async {
+      final store = await openStore({'castVirtualReceiver': true});
+      var running = false;
+      setMethodHandler((call) {
+        if (call.method == 'isRunning') return running;
+        if (call.method == 'start') {
+          running = true;
+          return true;
+        }
+        return null;
+      });
+      final host = VirtualReceiverHost();
+
+      await bootVirtualReceiverIfEnabled(store: store, host: host);
+      await bootVirtualReceiverIfEnabled(store: store, host: host);
+
+      final starts = calls.where((c) => c.method == 'start').length;
+      expect(starts, 1);
+    });
+
+    test('defaults to DiaryService logging when no log callback supplied',
+        () async {
+      final store = await openStore({'castVirtualReceiver': true});
+      setMethodHandler((call) {
+        if (call.method == 'isRunning') return false;
+        if (call.method == 'start') return true;
+        return null;
+      });
+
+      await bootVirtualReceiverIfEnabled(
+        store: store,
+        host: VirtualReceiverHost(),
+      );
+
+      expect(
+        DiaryService.entries.any((e) => e.contains('冷启动成功')),
+        isTrue,
+      );
     });
   });
 }
