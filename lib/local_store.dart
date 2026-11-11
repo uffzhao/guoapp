@@ -394,6 +394,11 @@ class LocalStore extends ChangeNotifier {
   /// 断开投屏后是否从电视最后进度自动续播本机；默认关闭（断开保持暂停）。
   bool get castResumeOnDisconnect =>
       preferences.getBool('castResumeOnDisconnect') ?? false;
+
+  /// 最近一次成功投屏的上下文 JSON（剧/集索引与标题，不含 URL/token/会话 id），
+  /// 供虚拟电视调试页在播放页退出后重新解析新鲜明文地址重播；空串表示无记录。
+  String get castLastContext =>
+      preferences.getString('castLastContext') ?? '';
   double get playerVolume => preferences.getDouble('playerVolume') ?? 100;
   ({double left, double top, double extent})? get miniWindow {
     final values = preferences
@@ -535,6 +540,8 @@ class LocalStore extends ChangeNotifier {
     await preferences.setBool('castResumeOnDisconnect', value);
     _notify();
   });
+  Future<void> setCastLastContext(String value) =>
+      _queue(() => preferences.setString('castLastContext', value));
   Future<void> setPlayerVolume(double value) =>
       _queue(() => preferences.setDouble('playerVolume', value));
   Future<void> setMiniWindow(

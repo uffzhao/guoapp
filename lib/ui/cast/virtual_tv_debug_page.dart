@@ -3,11 +3,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../cast/cast_error_mapper.dart';
+import '../../cast/cast_playback_context.dart';
 import '../../cast/cast_protocol.dart';
 import '../../cast/cast_lan_exit.dart';
 import '../../cast/virtual_receiver_host.dart';
 import '../../core_bridge.dart';
 import '../../local_store.dart';
+import '../../models.dart';
 import '../app_scope.dart';
 import '../settings/settings_rows.dart';
 import '../widgets/group_card.dart';
@@ -60,8 +63,7 @@ class VirtualTvDebugPage extends StatefulWidget {
 class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
   static const _viewKey = ValueKey<String>('virtual-tv-platform-view');
 
-  late final VirtualReceiverHost _host =
-      widget.host ?? VirtualReceiverHost();
+  late final VirtualReceiverHost _host = widget.host ?? VirtualReceiverHost();
   late final VirtualTvViewBuilder _buildView =
       widget.viewBuilder ?? _defaultPlatformView;
 
@@ -89,6 +91,24 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
   CastLanEndpoint? _lanEndpoint;
   String? _lanError;
 
+  // Standalone URL playback card (Task 23): verifies the picture after the
+  // player route — and its cast-owned Go sessions — have been torn down.
+  late final TextEditingController _urlController = TextEditingController(
+    text: _status.mediaUrl ?? '',
+  );
+  final FocusNode _urlFocus = FocusNode();
+  bool _urlEdited = false;
+  bool _urlBusy = false;
+  String? _urlError;
+  String? _urlInfo;
+
+  /// Session id of the replay plan currently held by this page. Revoked
+  /// before every subsequent replay and synchronously on dispose.
+  String? _replaySession;
+  late final CastContextStore _contextStore = LocalStoreCastContextStore(
+    widget.store,
+  );
+
   @override
   void initState() {
     super.initState();
@@ -111,6 +131,21 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
         Future.sync(() => repository?.castLanStop()).catchError((_) {}),
       );
     }
+    // Revoke the replay session held by the URL-playback card. The release
+    // is kicked off synchronously so it starts even if the widget tree is
+    // being replaced.
+    final replaySession = _replaySession;
+    if (replaySession != null) {
+      final repository = _repository;
+      _replaySession = null;
+      unawaited(
+        Future.sync(
+          () => repository?.release(replaySession),
+        ).catchError((_) {}),
+      );
+    }
+    _urlController.dispose();
+    _urlFocus.dispose();
     // 保活按开关状态决定：开启时离开页面接收器继续运行（供投屏），关闭时
     // 接收器已在 _setEnabled(false) 中停止，这里不重复 stop。
     super.dispose();
@@ -122,6 +157,16 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
       _status = status;
       _running = status.running;
       _error = null;
+      // Keep the field in sync with the receiver's latest media URL while the
+      // user has not focused or manually edited it; a null URL (stopped)
+      // preserves the last value for an easy re-play.
+      final mediaUrl = status.mediaUrl;
+      if (mediaUrl != null &&
+          !_urlFocus.hasFocus &&
+          !_urlEdited &&
+          mediaUrl != _urlController.text) {
+        _urlController.text = mediaUrl;
+      }
     });
   }
 
@@ -156,10 +201,7 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
       if (enabled) {
         final ok = await _host.start();
         if (!ok) {
-          throw PlatformException(
-            code: 'CAST_START_FAILED',
-            message: '接收器未就绪',
-          );
+          throw PlatformException(code: 'CAST_START_FAILED', message: '接收器未就绪');
         }
         await widget.store.setCastVirtualReceiver(true);
         if (mounted) setState(() => _running = true);
@@ -265,8 +307,7 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
     } catch (error) {
       if (mounted) {
         setState(
-          () =>
-              _lanError = error is AppFailure ? error.message : '$error',
+          () => _lanError = error is AppFailure ? error.message : '$error',
         );
       }
     } finally {
@@ -289,12 +330,150 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
     } catch (error) {
       if (mounted) {
         setState(
-          () =>
-              _lanError = error is AppFailure ? error.message : '$error',
+          () => _lanError = error is AppFailure ? error.message : '$error',
         );
       }
     } finally {
       if (mounted) setState(() => _lanBusy = false);
+    }
+  }
+
+  // --- Standalone URL playback (Task 23) -----------------------------------
+
+  void _onUrlChanged(String value) {
+    setState(() {
+      _urlEdited = true;
+      _urlError = null;
+      _urlInfo = null;
+    });
+  }
+
+  /// Plays an arbitrary http(s) URL directly on the running receiver, with no
+  /// dependency on a live cast session. Both Dart and native sides validate
+  /// the scheme; failures stay inside the card as Chinese text.
+  Future<void> _playUrl() async {
+    if (_urlBusy || !_running) return;
+    final url = _urlController.text.trim();
+    final uri = Uri.tryParse(url);
+    if (url.isEmpty ||
+        uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      setState(() {
+        _urlError = '请输入合法的 http(s) 播放地址';
+        _urlInfo = null;
+      });
+      return;
+    }
+    setState(() {
+      _urlBusy = true;
+      _urlError = null;
+      _urlInfo = null;
+    });
+    try {
+      await _host.playUrl(url);
+      if (!mounted) return;
+      setState(() {
+        _urlBusy = false;
+        _urlInfo = '已下发播放地址，虚拟电视开始播放';
+        _urlEdited = false;
+      });
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _urlBusy = false;
+        _urlError = error.message ?? error.code;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _urlBusy = false;
+        _urlError = '播放失败：$error';
+      });
+    }
+  }
+
+  /// Re-resolves a fresh plaintext plan for the last cast episode and plays
+  /// it on the receiver. The previous replay session (if any) is revoked
+  /// first; unsupported or failed plans are released immediately so the Go
+  /// session pool never leaks.
+  Future<void> _replayEpisode() async {
+    if (_urlBusy || !_running) return;
+    final context = _contextStore.load();
+    final repository = _repository;
+    if (context == null || repository == null) return;
+    setState(() {
+      _urlBusy = true;
+      _urlError = null;
+      _urlInfo = null;
+    });
+    final plan = await _resolveReplayPlan(repository, context);
+    if (plan == null) return;
+    await _releaseQuietly(repository, _replaySession);
+    try {
+      await _host.playUrl(plan.url);
+    } on Object catch (error) {
+      await _releaseQuietly(repository, plan.session);
+      if (!mounted) return;
+      setState(() {
+        _urlBusy = false;
+        _urlError = error is PlatformException
+            ? (error.message ?? error.code)
+            : '播放失败：$error';
+      });
+      return;
+    }
+    if (!mounted) {
+      await _releaseQuietly(repository, plan.session);
+      return;
+    }
+    setState(() {
+      _urlBusy = false;
+      _replaySession = plan.session;
+      _urlInfo = '已重新解析并播放：${context.episodeTitle}';
+      _urlEdited = false;
+      _urlController.text = plan.url;
+    });
+  }
+
+  /// Resolves and validates the replay plan, surfacing Chinese errors inside
+  /// the card. Returns null when the caller must stop (failure, unsupported
+  /// plan or unmounted page); the plan session is released on every failure.
+  Future<PlaybackPlan?> _resolveReplayPlan(
+    AppRepository repository,
+    CastPlaybackContext context,
+  ) async {
+    final PlaybackPlan resolved;
+    try {
+      resolved = await repository.resolve(context.drama, context.episode);
+    } on Object catch (error) {
+      if (!mounted) return null;
+      setState(() {
+        _urlBusy = false;
+        _urlError = castResolveErrorMessage(error, fallback: '无法获取投屏播放地址');
+      });
+      return null;
+    }
+    if (resolved.url.isEmpty || resolved.decryptionKey.isNotEmpty) {
+      await _releaseQuietly(repository, resolved.session);
+      if (!mounted) return null;
+      setState(() {
+        _urlBusy = false;
+        _urlError = '当前集暂不支持投屏，请稍后重试或换一集';
+      });
+      return null;
+    }
+    return resolved;
+  }
+
+  Future<void> _releaseQuietly(
+    AppRepository repository,
+    String? session,
+  ) async {
+    if (session == null || session.isEmpty) return;
+    try {
+      await repository.release(session);
+    } on Object {
+      // Best-effort revocation: a release failure must not block playback.
     }
   }
 
@@ -324,6 +503,8 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
         _surface(context),
         const SizedBox(height: 12),
         _statusCard(context),
+        const SizedBox(height: 12),
+        _urlPlayCard(context),
         const SizedBox(height: 12),
         _healthCard(context),
         const SizedBox(height: 12),
@@ -393,9 +574,72 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
         SettingsTile(title: '播放状态', value: _stateLabel(_status.state)),
         SettingsTile(title: '进度', value: '$position / $duration'),
         SettingsTile(title: '音量', value: volume),
-        SettingsTile(
-          title: '当前媒体',
-          subtitle: _status.mediaUrl ?? '暂无投屏内容',
+        SettingsTile(title: '当前媒体', subtitle: _status.mediaUrl ?? '暂无投屏内容'),
+      ],
+    );
+  }
+
+  /// 独立于投屏会话的 URL 播放卡：退出播放页（投屏会话被回收）后，仍可直接
+  /// 让接收器播放任意 http(s) 直链，或按最近一次投屏上下文重新解析重播。
+  Widget _urlPlayCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final hasContext = _contextStore.load() != null;
+    final playEnabled =
+        _running && !_urlBusy && _urlController.text.trim().isNotEmpty;
+    final replayEnabled = _running && !_urlBusy && hasContext;
+    return SettingsCard(
+      children: [
+        const SettingsTile(
+          title: 'URL 播放',
+          subtitle: '不依赖投屏会话，直接让虚拟电视播放指定地址；退出播放页后可用它独立验证画面',
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: TextField(
+            controller: _urlController,
+            focusNode: _urlFocus,
+            onChanged: _onUrlChanged,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              border: OutlineInputBorder(),
+              isDense: true,
+              hintText: 'http(s):// 视频直链（mp4 等）',
+            ),
+          ),
+        ),
+        if (_urlError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              _urlError!,
+              style: TextStyle(color: theme.colorScheme.error, fontSize: 12),
+            ),
+          ),
+        if (_urlInfo != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              _urlInfo!,
+              style: TextStyle(color: theme.colorScheme.primary, fontSize: 12),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            spacing: 8,
+            children: [
+              FilledButton.tonal(
+                onPressed: replayEnabled ? _replayEpisode : null,
+                child: Text(hasContext ? '重播当前剧集' : '暂无投屏记录'),
+              ),
+              FilledButton(
+                onPressed: playEnabled ? _playUrl : null,
+                child: const Text('播放 URL'),
+              ),
+            ],
+          ),
         ),
       ],
     );
@@ -410,8 +654,7 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
       children: [
         SettingsTile(
           title: '播放自检',
-          subtitle:
-              '引擎状态、画面层就绪与尺寸，用于确认投屏画面实时渲染；有声无画时点「重新绑定画面」',
+          subtitle: '引擎状态、画面层就绪与尺寸，用于确认投屏画面实时渲染；有声无画时点「重新绑定画面」',
           trailing: IconButton(
             onPressed: _healthBusy ? null : _refreshHealth,
             icon: const Icon(Icons.refresh_rounded, size: 20),
@@ -429,16 +672,10 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
         if (health == null)
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
-            child: Text(
-              '尚未采集，点右上角刷新',
-              style: TextStyle(fontSize: 12),
-            ),
+            child: Text('尚未采集，点右上角刷新', style: TextStyle(fontSize: 12)),
           )
         else ...[
-          SettingsTile(
-            title: '接收器',
-            value: health.running ? '运行中' : '未运行',
-          ),
+          SettingsTile(title: '接收器', value: health.running ? '运行中' : '未运行'),
           SettingsTile(
             title: '引擎挂载',
             value: health.engineMounted ? '已挂载' : '未挂载',
@@ -455,10 +692,7 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
             title: '播放控制',
             value: _timeControlLabel(health.timeControlStatus),
           ),
-          SettingsTile(
-            title: '画面层就绪',
-            value: readyForDisplay ? '已出帧' : '未出帧',
-          ),
+          SettingsTile(title: '画面层就绪', value: readyForDisplay ? '已出帧' : '未出帧'),
           SettingsTile(
             title: '画面层尺寸',
             value: layerSizeOk
@@ -470,8 +704,7 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
             child: SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed:
-                    (_healthBusy || !_running) ? null : _onRebindViews,
+                onPressed: (_healthBusy || !_running) ? null : _onRebindViews,
                 icon: const Icon(Icons.cached_rounded, size: 18),
                 label: const Text('重新绑定画面'),
               ),
@@ -510,8 +743,7 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
           subtitle: '令牌门禁的 0.0.0.0 媒体反代，默认关闭；投屏真实电视时由投屏流程自动启停，此处仅供同 WiFi 连通性自检',
         ),
         SettingsTile(title: '运行状态', value: statusLabel),
-        if (running)
-          SettingsTile(title: '电视回连地址', value: _lanEndpoint!.url),
+        if (running) SettingsTile(title: '电视回连地址', value: _lanEndpoint!.url),
         if (_lanError != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
@@ -529,13 +761,11 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
             spacing: 8,
             children: [
               OutlinedButton(
-                onPressed:
-                    (_lanBusy || running) ? null : _startLanExit,
+                onPressed: (_lanBusy || running) ? null : _startLanExit,
                 child: const Text('启动出口'),
               ),
               FilledButton.tonal(
-                onPressed:
-                    (_lanBusy || !running) ? null : _stopLanExit,
+                onPressed: (_lanBusy || !running) ? null : _stopLanExit,
                 child: const Text('停止出口'),
               ),
             ],

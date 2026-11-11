@@ -6,6 +6,7 @@ import 'package:duanju_app/cast/cast_discovery.dart';
 import 'package:duanju_app/cast/cast_dlna_client.dart';
 import 'package:duanju_app/cast/cast_error_mapper.dart';
 import 'package:duanju_app/cast/cast_lan_exit.dart';
+import 'package:duanju_app/cast/cast_playback_context.dart';
 import 'package:duanju_app/cast/cast_service.dart';
 import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/models.dart';
@@ -227,6 +228,25 @@ class _CastRepository extends FakeRepository {
   }
 }
 
+class _FakeContextStore implements CastContextStore {
+  final List<CastPlaybackContext> saved = <CastPlaybackContext>[];
+  CastPlaybackContext? loaded;
+  int clears = 0;
+
+  @override
+  Future<void> save(CastPlaybackContext context) async {
+    saved.add(context);
+  }
+
+  @override
+  CastPlaybackContext? load() => loaded;
+
+  @override
+  Future<void> clear() async {
+    clears++;
+  }
+}
+
 CastDevice _tvDevice({String udn = 'uuid:tv-1'}) => CastDevice(
       usn: '$udn::urn:schemas-upnp-org:device:MediaRenderer:1',
       udn: udn,
@@ -272,12 +292,14 @@ void main() {
   CastService build({
     Duration pollInterval = const Duration(milliseconds: 60),
     int maxPollFailures = 3,
+    CastContextStore? contextStore,
   }) {
     final service = CastService(
       repository: repository,
       discovery: discovery,
       pollInterval: pollInterval,
       maxPollFailures: maxPollFailures,
+      contextStore: contextStore,
       clientFactory: (device) {
         final fake = nextClient ??= _FakeClient(device);
         activeClient = fake;
@@ -1564,6 +1586,75 @@ void main() {
       expect(device, isNull);
       expect(service.status, CastStatus.idle);
       expect(service.devices, isEmpty);
+    });
+  });
+
+  group('cast context persistence', () {
+    test('saves the current drama/episode/index after a successful connect',
+        () async {
+      final contextStore = _FakeContextStore();
+      final service = build(contextStore: contextStore);
+
+      final connected = await connect(service, index: 1);
+
+      expect(connected, isTrue);
+      expect(contextStore.saved, hasLength(1));
+      final saved = contextStore.saved.single;
+      expect(saved.drama.id, detail.drama.id);
+      expect(saved.episode.id, detail.episodes[1].id);
+      expect(saved.episodeIndex, 1);
+      expect(saved.episodeTitle, '第2集');
+    });
+
+    test('saves the new episode after a successful next() switch', () async {
+      final contextStore = _FakeContextStore();
+      final service = build(contextStore: contextStore);
+      await connect(service);
+
+      await service.next();
+
+      expect(contextStore.saved, hasLength(2));
+      final switched = contextStore.saved.last;
+      expect(switched.episodeIndex, 1);
+      expect(switched.episode.number, 2);
+      expect(switched.episodeTitle, '第2集');
+    });
+
+    test('makes no save calls when no context store is injected', () async {
+      final unusedStore = _FakeContextStore();
+      final service = build();
+
+      await connect(service);
+      await service.next();
+
+      expect(unusedStore.saved, isEmpty);
+      expect(unusedStore.clears, 0);
+    });
+
+    test('does not save when the connect path fails before playing',
+        () async {
+      final contextStore = _FakeContextStore();
+      final service = build(contextStore: contextStore);
+
+      final connected = await connect(service, withPlan: plan(url: ''));
+
+      expect(connected, isFalse);
+      expect(service.status, CastStatus.error);
+      expect(contextStore.saved, isEmpty);
+    });
+
+    test('does not save when the next-episode plan is unsupported',
+        () async {
+      final contextStore = _FakeContextStore();
+      final service = build(contextStore: contextStore);
+      await connect(service);
+      contextStore.saved.clear();
+      repository.resolveFallback = true;
+
+      final advanced = await service.next();
+
+      expect(advanced, isFalse);
+      expect(contextStore.saved, isEmpty);
     });
   });
 }

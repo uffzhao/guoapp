@@ -10,6 +10,7 @@ import 'cast_dlna_client.dart';
 import 'cast_error_mapper.dart';
 import 'cast_lan_exit.dart';
 import 'cast_lan_permission.dart';
+import 'cast_playback_context.dart';
 
 /// High-level cast connection state consumed by the player UI.
 enum CastStatus { idle, scanning, connecting, connected, error }
@@ -56,11 +57,13 @@ class CastService extends ChangeNotifier {
     CastDiscovery? discovery,
     CastDlnaClientFactory? clientFactory,
     CastLanPermission? permission,
+    CastContextStore? contextStore,
     this.pollInterval = const Duration(seconds: 1),
     this.maxPollFailures = 3,
   }) : _discovery = discovery ?? CastDiscovery(permission: permission),
        _ownsDiscovery = discovery == null,
        _clientFactory = clientFactory ?? _defaultClientFactory {
+    _contextStore = contextStore;
     _discovery.addListener(_onDiscoveryChanged);
   }
 
@@ -71,6 +74,11 @@ class CastService extends ChangeNotifier {
   final CastDiscovery _discovery;
   final bool _ownsDiscovery;
   final CastDlnaClientFactory _clientFactory;
+
+  /// Optional persistence for the last successful cast context, enabling the
+  /// virtual TV debug page to replay a fresh plan after this page is gone.
+  /// Null keeps the historical zero-persistence behaviour.
+  late final CastContextStore? _contextStore;
   final Duration pollInterval;
   final int maxPollFailures;
 
@@ -182,8 +190,7 @@ class CastService extends ChangeNotifier {
     required List<Episode> episodes,
     required int index,
   }) async {
-    if ((_status == CastStatus.connected ||
-            _status == CastStatus.connecting) &&
+    if ((_status == CastStatus.connected || _status == CastStatus.connecting) &&
         _device == device) {
       return true;
     }
@@ -259,9 +266,7 @@ class CastService extends ChangeNotifier {
         if (castOwnedPlan) await _repository.release(castPlan.session);
         if (_stale(generation)) return false;
         await _teardownLanExit();
-        _enterError(
-          castResolveErrorMessage(error, fallback: '无法获取投屏播放地址'),
-        );
+        _enterError(castResolveErrorMessage(error, fallback: '无法获取投屏播放地址'));
         return false;
       }
       if (_stale(generation)) {
@@ -318,6 +323,7 @@ class CastService extends ChangeNotifier {
     _status = CastStatus.connected;
     notifyListeners();
 
+    await _persistContext();
     _startPolling(generation);
     await _poll(generation);
     return true;
@@ -346,6 +352,26 @@ class CastService extends ChangeNotifier {
     return outcome;
   }
 
+  /// Persists the current drama/episode/index so the virtual TV debug page
+  /// can re-resolve a fresh plaintext plan after the player route (and its
+  /// cast-owned Go sessions) have been torn down. No-op without an injected
+  /// store; only catalog index data is stored, never URLs/tokens/session ids.
+  Future<void> _persistContext() async {
+    final store = _contextStore;
+    final drama = _drama;
+    final episodes = _episodes;
+    if (store == null || drama == null || episodes == null || _index < 0) {
+      return;
+    }
+    await store.save(
+      CastPlaybackContext(
+        drama: drama,
+        episode: episodes[_index],
+        episodeIndex: _index,
+      ),
+    );
+  }
+
   /// Resolves a fresh cast-owned [PlaybackPlan] and verifies its Go proxy
   /// serves plaintext MP4 (empty [PlaybackPlan.decryptionKey]). Unsupported
   /// or empty plans are released immediately. Returns null after entering
@@ -362,12 +388,7 @@ class CastService extends ChangeNotifier {
       resolved = await _repository.resolve(drama, episode);
     } on Object catch (error) {
       if (!_stale(generation)) {
-        _enterError(
-          castResolveErrorMessage(
-            error,
-            fallback: '无法获取投屏播放地址',
-          ),
-        );
+        _enterError(castResolveErrorMessage(error, fallback: '无法获取投屏播放地址'));
       }
       return null;
     }
@@ -457,60 +478,56 @@ class CastService extends ChangeNotifier {
 
   // --- Transport controls ---------------------------------------------------
 
-  Future<void> play() =>
-      _enqueue(() => _control((client) => client.play()));
+  Future<void> play() => _enqueue(() => _control((client) => client.play()));
 
-  Future<void> pause() =>
-      _enqueue(() => _control((client) => client.pause()));
+  Future<void> pause() => _enqueue(() => _control((client) => client.pause()));
 
   Future<void> toggle() => _enqueue(() async {
-        final client = _client;
-        if (_status != CastStatus.connected || client == null) return;
-        final generation = _generation;
-        final DlnaTransportState state;
-        try {
-          state = await client.getTransportInfo();
-          if (_stale(generation)) return;
-          if (state == DlnaTransportState.playing) {
-            await client.pause();
-          } else {
-            await client.play();
-          }
-        } on Object {
-          if (!_stale(generation)) _enterError('设备未响应控制指令');
-        }
-      });
+    final client = _client;
+    if (_status != CastStatus.connected || client == null) return;
+    final generation = _generation;
+    final DlnaTransportState state;
+    try {
+      state = await client.getTransportInfo();
+      if (_stale(generation)) return;
+      if (state == DlnaTransportState.playing) {
+        await client.pause();
+      } else {
+        await client.play();
+      }
+    } on Object {
+      if (!_stale(generation)) _enterError('设备未响应控制指令');
+    }
+  });
 
   Future<void> seek(Duration position) => _enqueue(() async {
-        final client = _client;
-        if (_status != CastStatus.connected || client == null) return;
-        final generation = _generation;
-        _position = position;
-        notifyListeners();
-        try {
-          await client.seek(position);
-        } on Object {
-          if (!_stale(generation)) _enterError('设备未响应跳转指令');
-        }
-      });
+    final client = _client;
+    if (_status != CastStatus.connected || client == null) return;
+    final generation = _generation;
+    _position = position;
+    notifyListeners();
+    try {
+      await client.seek(position);
+    } on Object {
+      if (!_stale(generation)) _enterError('设备未响应跳转指令');
+    }
+  });
 
   Future<void> setVolume(int value) => _enqueue(() async {
-        final client = _client;
-        if (_status != CastStatus.connected || client == null) return;
-        final generation = _generation;
-        final clamped = value.clamp(0, 100);
-        _volume = clamped;
-        notifyListeners();
-        try {
-          await client.setVolume(clamped);
-        } on Object {
-          if (!_stale(generation)) _enterError('设备未响应音量指令');
-        }
-      });
+    final client = _client;
+    if (_status != CastStatus.connected || client == null) return;
+    final generation = _generation;
+    final clamped = value.clamp(0, 100);
+    _volume = clamped;
+    notifyListeners();
+    try {
+      await client.setVolume(clamped);
+    } on Object {
+      if (!_stale(generation)) _enterError('设备未响应音量指令');
+    }
+  });
 
-  Future<void> _control(
-    Future<void> Function(DlnaClient client) action,
-  ) async {
+  Future<void> _control(Future<void> Function(DlnaClient client) action) async {
     final client = _client;
     if (_status != CastStatus.connected || client == null) return;
     final generation = _generation;
@@ -547,12 +564,7 @@ class CastService extends ChangeNotifier {
       plan = await _repository.resolve(drama, episodes[nextIndex]);
     } on Object catch (error) {
       if (!_stale(generation)) {
-        _enterError(
-          castResolveErrorMessage(
-            error,
-            fallback: '无法获取下一集播放地址',
-          ),
-        );
+        _enterError(castResolveErrorMessage(error, fallback: '无法获取下一集播放地址'));
       }
       return false;
     }
@@ -581,12 +593,7 @@ class CastService extends ChangeNotifier {
       } on Object catch (error) {
         await _repository.release(plan.session);
         if (!_stale(generation)) {
-          _enterError(
-            castResolveErrorMessage(
-              error,
-              fallback: '无法获取下一集播放地址',
-            ),
-          );
+          _enterError(castResolveErrorMessage(error, fallback: '无法获取下一集播放地址'));
         }
         return false;
       }
@@ -641,6 +648,7 @@ class CastService extends ChangeNotifier {
     _duration = null;
     _transport = DlnaTransportState.playing;
     notifyListeners();
+    await _persistContext();
     unawaited(_poll(generation));
     return true;
   }
@@ -657,7 +665,8 @@ class CastService extends ChangeNotifier {
 
   Future<void> _poll(int generation) async {
     final client = _client;
-    if (client == null || _status != CastStatus.connected ||
+    if (client == null ||
+        _status != CastStatus.connected ||
         _stale(generation)) {
       return;
     }

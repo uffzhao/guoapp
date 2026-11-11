@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import '../../app_device.dart';
+import '../../cast/cast_playback_context.dart';
 import '../../cast/cast_service.dart';
 import '../../local_store.dart';
 import '../../picture_in_picture.dart';
@@ -61,7 +62,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
     super.didChangeDependencies();
     // One cast orchestrator per player route; disposed with the page so an
     // active cast is stopped and its cast-owned Go sessions are released.
-    _cast ??= CastService(repository: AppScope.of(context).repository);
+    // The context store keeps the last cast drama/episode so the virtual TV
+    // debug page can replay a fresh plan after this route is gone.
+    _cast ??= CastService(
+      repository: AppScope.of(context).repository,
+      contextStore: LocalStoreCastContextStore(widget.store),
+    );
   }
 
   @override
