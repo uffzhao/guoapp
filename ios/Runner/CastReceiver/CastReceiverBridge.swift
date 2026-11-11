@@ -132,8 +132,120 @@ final class CastReceiverBridge: NSObject {
             result(true)
         case "playUrl":
             handlePlayUrl(call, result: result)
+        case "transportPause":
+            receiver.pausePlayback { [weak self] outcome in
+                self?.completeTransport(outcome, result: result)
+            }
+        case "transportResume":
+            receiver.resumePlayback { [weak self] outcome in
+                self?.completeTransport(outcome, result: result)
+            }
+        case "transportStop":
+            receiver.stopPlayback { [weak self] outcome in
+                self?.completeTransport(outcome, result: result)
+            }
+        case "transportSeek":
+            handleTransportSeek(call, result: result)
+        case "transportSetVolume":
+            handleTransportSetVolume(call, result: result)
+        case "analyzeMedia":
+            handleAnalyzeMedia(call, result: result)
         default:
             result(FlutterMethodNotImplemented)
+        }
+    }
+
+    /// Maps receiver transport outcomes onto stable channel error codes.
+    private func completeTransport(_ outcome: Result<Void, Error>,
+                                   result: @escaping FlutterResult) {
+        DispatchQueue.main.async {
+            switch outcome {
+            case .success:
+                result(true)
+            case .failure(let error as CastVirtualReceiver.Lifecycle):
+                switch error {
+                case .invalidArgument:
+                    result(FlutterError(code: "CAST_INVALID_ARGUMENT",
+                                        message: "播控参数超出有效范围",
+                                        details: nil))
+                case .notRunning:
+                    result(FlutterError(code: "CAST_RECEIVER_NOT_RUNNING",
+                                        message: "虚拟电视未运行，请先启用接收器",
+                                        details: nil))
+                case .invalidURL, .alreadyStarting, .bindFailed:
+                    result(FlutterError(code: "CAST_RECEIVER_NOT_RUNNING",
+                                        message: "\(error)",
+                                        details: nil))
+                }
+            case .failure(let error):
+                result(FlutterError(code: "CAST_RECEIVER_NOT_RUNNING",
+                                    message: "\(error)",
+                                    details: nil))
+            }
+        }
+    }
+
+    private func handleTransportSeek(_ call: FlutterMethodCall,
+                                     result: @escaping FlutterResult) {
+        guard let arguments = call.arguments as? [String: Any],
+              let seconds = arguments["seconds"] as? NSNumber else {
+            result(FlutterError(code: "CAST_INVALID_ARGUMENT",
+                                message: "缺少跳转位置参数",
+                                details: nil))
+            return
+        }
+        receiver.seekPlayback(seconds: seconds.doubleValue) { [weak self] outcome in
+            self?.completeTransport(outcome, result: result)
+        }
+    }
+
+    private func handleTransportSetVolume(_ call: FlutterMethodCall,
+                                          result: @escaping FlutterResult) {
+        guard let arguments = call.arguments as? [String: Any],
+              let volume = arguments["volume"] as? NSNumber else {
+            result(FlutterError(code: "CAST_INVALID_ARGUMENT",
+                                message: "缺少音量参数",
+                                details: nil))
+            return
+        }
+        receiver.setPlaybackVolume(volume.intValue) { [weak self] outcome in
+            self?.completeTransport(outcome, result: result)
+        }
+    }
+
+    /// Reads codec/profile/level/resolution/frame-rate/bitrate parameters for
+    /// an arbitrary http(s) URL so the debug page can verify media without a
+    /// host-side ffprobe.
+    private func handleAnalyzeMedia(_ call: FlutterMethodCall,
+                                    result: @escaping FlutterResult) {
+        guard let arguments = call.arguments as? [String: Any],
+              let url = arguments["url"] as? String, !url.isEmpty else {
+            result(FlutterError(code: "CAST_INVALID_URL",
+                                message: "缺少媒体地址参数",
+                                details: nil))
+            return
+        }
+        CastMediaProbe.analyze(url: url) { outcome in
+            // CastMediaProbe already delivers on the main thread.
+            switch outcome {
+            case .success(let info):
+                result(info.wire)
+            case .failure(let error as CastMediaProbe.ProbeError):
+                switch error {
+                case .invalidURL:
+                    result(FlutterError(code: "CAST_INVALID_URL",
+                                        message: "仅支持 http/https 媒体地址",
+                                        details: nil))
+                case .loadFailed(let reason):
+                    result(FlutterError(code: "CAST_MEDIA_ANALYZE_FAILED",
+                                        message: "媒体分析失败：\(reason)",
+                                        details: nil))
+                }
+            case .failure(let error):
+                result(FlutterError(code: "CAST_MEDIA_ANALYZE_FAILED",
+                                    message: "媒体分析失败：\(error)",
+                                    details: nil))
+            }
         }
     }
 
@@ -162,6 +274,10 @@ final class CastReceiverBridge: NSObject {
                     case .notRunning:
                         result(FlutterError(code: "CAST_RECEIVER_NOT_RUNNING",
                                             message: "虚拟电视未运行，请先启用接收器",
+                                            details: nil))
+                    case .invalidArgument:
+                        result(FlutterError(code: "CAST_INVALID_ARGUMENT",
+                                            message: "播控参数超出有效范围",
                                             details: nil))
                     case .alreadyStarting, .bindFailed:
                         result(FlutterError(code: "CAST_RECEIVER_NOT_RUNNING",

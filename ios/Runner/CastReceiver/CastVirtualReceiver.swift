@@ -21,6 +21,9 @@ public final class CastVirtualReceiver {
         case notRunning
         /// The supplied URL was missing or not an http/https resource.
         case invalidURL
+        /// A transport argument was outside its valid domain (e.g. negative
+        /// seek, volume outside 0...100). The engine is never touched.
+        case invalidArgument
     }
 
     private enum Phase { case idle, starting, running, stopping }
@@ -219,6 +222,80 @@ public final class CastVirtualReceiver {
             }
             engine.load(url: url, metadata: metadata)
             engine.play()
+            completion(.success(()))
+        }
+    }
+
+    // MARK: in-page transport controls
+
+    /// Pauses the current item. Fails with `.notRunning` when stopped; the
+    /// engine is only touched while the receiver is running.
+    public func pausePlayback(completion: @escaping (Result<Void, Error>) -> Void) {
+        queue.async {
+            guard self.phase == .running, let engine = self.engine else {
+                completion(.failure(Lifecycle.notRunning))
+                return
+            }
+            engine.pause()
+            completion(.success(()))
+        }
+    }
+
+    /// Resumes playback of the current item.
+    public func resumePlayback(completion: @escaping (Result<Void, Error>) -> Void) {
+        queue.async {
+            guard self.phase == .running, let engine = self.engine else {
+                completion(.failure(Lifecycle.notRunning))
+                return
+            }
+            engine.play()
+            completion(.success(()))
+        }
+    }
+
+    /// Stops playback and resets the position on the engine.
+    public func stopPlayback(completion: @escaping (Result<Void, Error>) -> Void) {
+        queue.async {
+            guard self.phase == .running, let engine = self.engine else {
+                completion(.failure(Lifecycle.notRunning))
+                return
+            }
+            engine.stop()
+            completion(.success(()))
+        }
+    }
+
+    /// Seeks to an absolute position in seconds; negative values are rejected
+    /// before the engine is touched.
+    public func seekPlayback(seconds: Double,
+                             completion: @escaping (Result<Void, Error>) -> Void) {
+        queue.async {
+            guard self.phase == .running, let engine = self.engine else {
+                completion(.failure(Lifecycle.notRunning))
+                return
+            }
+            guard seconds.isFinite, seconds >= 0 else {
+                completion(.failure(Lifecycle.invalidArgument))
+                return
+            }
+            engine.seek(seconds: seconds)
+            completion(.success(()))
+        }
+    }
+
+    /// Sets the renderer volume; the valid domain is the UPnP 0...100 range.
+    public func setPlaybackVolume(_ value: Int,
+                                  completion: @escaping (Result<Void, Error>) -> Void) {
+        queue.async {
+            guard self.phase == .running, let engine = self.engine else {
+                completion(.failure(Lifecycle.notRunning))
+                return
+            }
+            guard (0...100).contains(value) else {
+                completion(.failure(Lifecycle.invalidArgument))
+                return
+            }
+            engine.setVolume(value)
             completion(.success(()))
         }
     }

@@ -57,6 +57,34 @@ class _FakeHost implements VirtualReceiverHost {
   int rebindCalls = 0;
   int playUrlCalls = 0;
   final List<String> playUrlArguments = <String>[];
+
+  // Transport card seams (Task 27).
+  Object? transportError;
+  int pauseCalls = 0;
+  int resumeCalls = 0;
+  int stopCalls = 0;
+  final List<double> seekCalls = <double>[];
+  final List<int> volumeCalls = <int>[];
+
+  // Media analysis card seams (Task 27).
+  Object? analyzeError;
+  int analyzeCalls = 0;
+  final List<String> analyzeArguments = <String>[];
+  CastMediaProbeInfo analyzeResult = const CastMediaProbeInfo(
+    videoCodec: 'hvc1',
+    videoCodecName: 'H.265/HEVC',
+    profile: 'Main',
+    level: '4.0',
+    width: 1920,
+    height: 1080,
+    frameRate: 29.97,
+    bitRate: 1500000,
+    durationSeconds: 135.5,
+    audioCodec: 'mp4a',
+    audioCodecName: 'AAC',
+    audioSampleRate: 44100,
+    audioChannels: 2,
+  );
   var streamCanceled = false;
   late final StreamController<VirtualReceiverStatus> controller =
       StreamController<VirtualReceiverStatus>.broadcast(
@@ -111,6 +139,50 @@ class _FakeHost implements VirtualReceiverHost {
     if (gate != null) await gate.future;
     final error = playUrlError;
     if (error != null) throw error;
+  }
+
+  @override
+  Future<void> pausePlayback() async {
+    pauseCalls++;
+    final error = transportError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<void> resumePlayback() async {
+    resumeCalls++;
+    final error = transportError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<void> stopPlayback() async {
+    stopCalls++;
+    final error = transportError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<void> seekPlayback(double seconds) async {
+    seekCalls.add(seconds);
+    final error = transportError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<void> setPlaybackVolume(int volume) async {
+    volumeCalls.add(volume);
+    final error = transportError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<CastMediaProbeInfo> analyzeMedia(String url) async {
+    analyzeCalls++;
+    analyzeArguments.add(url);
+    final error = analyzeError;
+    if (error != null) throw error;
+    return analyzeResult;
   }
 
   void emit(VirtualReceiverStatus status) => controller.add(status);
@@ -223,15 +295,36 @@ void main() {
 
   setUp(() => hostApi = _FakeHost());
 
-  // The health and LAN cards sit below the 16:9 surface and status card; give
-  // the lazy ListView a tall viewport so every child is built without
-  // scrolling.
+  // The health/LAN/transport/analysis cards sit below the 16:9 surface and
+  // status card; give the lazy ListView a tall viewport so every child is
+  // built without scrolling.
   void useTallSurface(WidgetTester tester) {
-    tester.view.physicalSize = const Size(1170, 2200);
+    tester.view.physicalSize = const Size(1170, 3600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
   }
+
+  /// Captures Clipboard.setData payloads on the shared platform channel.
+  void mockClipboard(WidgetTester tester, Map<String, Object?> sink) {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          final arguments = call.arguments as Map<dynamic, dynamic>;
+          sink['text'] = arguments['text'];
+        }
+        return null;
+      },
+    );
+  }
+
+  /// find.byTooltip resolves to the inner RawTooltip rather than the button
+  /// itself, so walk to the enclosing IconButton to inspect its callback.
+  Finder iconButtonByTooltip(String message) => find.ancestor(
+    of: find.byTooltip(message),
+    matching: find.byType(IconButton),
+  );
 
   CastPlaybackContext castContext() => CastPlaybackContext(
     drama: drama('d1', title: '测试短剧'),
@@ -255,6 +348,10 @@ void main() {
     await tester.tap(find.byType(SwitchListTile));
     await tester.pumpAndSettle();
     host.emit(_status(mediaUrl: 'http://127.0.0.1:9/cast.mp4'));
+    // The broadcast controller delivers the event in a microtask that runs
+    // after the first pump's frame; a second pump renders the snapshot so
+    // finders observe the media URL immediately after turnOn returns.
+    await tester.pump();
     await tester.pump();
   }
 
@@ -1284,5 +1381,284 @@ void main() {
         expect(repository.releases, ['replay-session-1']);
       },
     );
+  });
+
+  group('copyable current media', () {
+    testWidgets('selectable url is shown with a working copy action', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      final clipboard = <String, Object?>{};
+      await tester.pumpWidget(boil(store, hostApi));
+      mockClipboard(tester, clipboard);
+      await turnOn(tester, hostApi);
+
+      final selectable = tester.widget<SelectableText>(
+        find.byType(SelectableText),
+      );
+      expect(selectable.data, 'http://127.0.0.1:9/cast.mp4');
+
+      await tester.tap(find.byTooltip('复制媒体地址'));
+      await tester.pumpAndSettle();
+
+      expect(clipboard['text'], 'http://127.0.0.1:9/cast.mp4');
+      expect(find.text('已复制媒体地址'), findsOneWidget);
+    });
+
+    testWidgets('copy action is disabled while no media is present', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      await tester.pumpWidget(boil(store, hostApi));
+      await tester.tap(find.byType(SwitchListTile));
+      await tester.pumpAndSettle();
+
+      expect(find.text('暂无投屏内容'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(iconButtonByTooltip('复制媒体地址'))
+            .onPressed,
+        isNull,
+      );
+    });
+  });
+
+  group('transport card', () {
+    const seekKey = ValueKey<String>('transport-seek-slider');
+    const volumeKey = ValueKey<String>('transport-volume-slider');
+
+    testWidgets('renders every control disabled while the receiver is off', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      await tester.pumpWidget(boil(store, hostApi));
+
+      expect(find.text('播控'), findsOneWidget);
+      expect(
+        tester.widget<IconButton>(iconButtonByTooltip('暂停')).onPressed,
+        isNull,
+      );
+      expect(
+        tester.widget<IconButton>(iconButtonByTooltip('继续播放')).onPressed,
+        isNull,
+      );
+      expect(
+        tester.widget<IconButton>(iconButtonByTooltip('停止')).onPressed,
+        isNull,
+      );
+      expect(tester.widget<Slider>(find.byKey(seekKey)).onChanged, isNull);
+      expect(tester.widget<Slider>(find.byKey(volumeKey)).onChanged, isNull);
+    });
+
+    testWidgets('pause resume and stop forward to the host once each', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      await tester.pumpWidget(boil(store, hostApi));
+      await turnOn(tester, hostApi);
+
+      await tester.tap(find.byTooltip('暂停'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('继续播放'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('停止'));
+      await tester.pumpAndSettle();
+
+      expect(hostApi.pauseCalls, 1);
+      expect(hostApi.resumeCalls, 1);
+      expect(hostApi.stopCalls, 1);
+    });
+
+    testWidgets('dragging the seek slider commits an in-range position', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      await tester.pumpWidget(boil(store, hostApi));
+      await turnOn(tester, hostApi);
+      hostApi.emit(_status(position: 12, duration: 600, mediaUrl: 'http://127.0.0.1:9/cast.mp4'));
+      await tester.pump();
+
+      await tester.drag(find.byKey(seekKey), const Offset(160, 0));
+      await tester.pumpAndSettle();
+
+      expect(hostApi.seekCalls, hasLength(1));
+      expect(hostApi.seekCalls.single, inInclusiveRange(0.0, 600.0));
+    });
+
+    testWidgets('dragging the volume slider commits a 0..100 int', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      await tester.pumpWidget(boil(store, hostApi));
+      await turnOn(tester, hostApi);
+
+      await tester.drag(find.byKey(volumeKey), const Offset(120, 0));
+      await tester.pumpAndSettle();
+
+      expect(hostApi.volumeCalls, hasLength(1));
+      expect(hostApi.volumeCalls.single, inInclusiveRange(0, 100));
+    });
+
+    testWidgets('a platform failure is shown in Chinese inside the card', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      hostApi.transportError = PlatformException(
+        code: 'CAST_RECEIVER_NOT_RUNNING',
+        message: '虚拟电视未运行，请先启用接收器',
+      );
+      await tester.pumpWidget(boil(store, hostApi));
+      await turnOn(tester, hostApi);
+
+      await tester.tap(find.byTooltip('暂停'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('虚拟电视未运行'), findsOneWidget);
+    });
+
+    testWidgets('a generic failure is stringified inside the card', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      hostApi.transportError = StateError('播控通道断开');
+      await tester.pumpWidget(boil(store, hostApi));
+      await turnOn(tester, hostApi);
+
+      await tester.tap(find.byTooltip('停止'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('播控失败'), findsOneWidget);
+      expect(find.textContaining('播控通道断开'), findsOneWidget);
+    });
+  });
+
+  group('media analysis card', () {
+    testWidgets('analysis is disabled and hinted while no media exists', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      await tester.pumpWidget(boil(store, hostApi));
+
+      expect(find.text('媒体分析'), findsOneWidget);
+      expect(find.text('暂无当前媒体，投屏或播放后可分析'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(iconButtonByTooltip('分析当前媒体'))
+            .onPressed,
+        isNull,
+      );
+      expect(hostApi.analyzeCalls, 0);
+    });
+
+    testWidgets('analyzes the current media and renders every result row', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      await tester.pumpWidget(boil(store, hostApi));
+      await turnOn(tester, hostApi);
+
+      await tester.tap(find.byTooltip('分析当前媒体'));
+      await tester.pumpAndSettle();
+
+      expect(hostApi.analyzeCalls, 1);
+      expect(hostApi.analyzeArguments, ['http://127.0.0.1:9/cast.mp4']);
+      expect(find.textContaining('H.265/HEVC'), findsOneWidget);
+      expect(find.textContaining('Main 4.0'), findsOneWidget);
+      expect(find.textContaining('1920 × 1080'), findsOneWidget);
+      expect(find.textContaining('29.97 fps'), findsOneWidget);
+      expect(find.textContaining('1.5 Mbps'), findsOneWidget);
+      expect(find.textContaining('AAC'), findsOneWidget);
+      expect(find.textContaining('44100 Hz'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '复制分析信息'), findsOneWidget);
+    });
+
+    testWidgets('copy report puts the full Chinese report on the clipboard', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      final clipboard = <String, Object?>{};
+      await tester.pumpWidget(boil(store, hostApi));
+      mockClipboard(tester, clipboard);
+      await turnOn(tester, hostApi);
+
+      await tester.tap(find.byTooltip('分析当前媒体'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '复制分析信息'));
+      await tester.pumpAndSettle();
+
+      final report = clipboard['text']! as String;
+      expect(report, contains('H.265/HEVC'));
+      expect(report, contains('1920 × 1080'));
+      expect(report, contains('AAC'));
+      expect(find.text('已复制分析信息'), findsOneWidget);
+    });
+
+    testWidgets('a partial payload renders only the available rows', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      hostApi.analyzeResult = const CastMediaProbeInfo(
+        bitRate: 256000,
+        frameRate: 30,
+      );
+      await tester.pumpWidget(boil(store, hostApi));
+      await turnOn(tester, hostApi);
+
+      await tester.tap(find.byTooltip('分析当前媒体'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('视频编码'), findsNothing);
+      expect(find.textContaining('音频编码'), findsNothing);
+      expect(find.textContaining('256 kbps'), findsOneWidget);
+      expect(find.textContaining('30 fps'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '复制分析信息'), findsOneWidget);
+    });
+
+    testWidgets('a platform failure is shown in Chinese inside the card', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      hostApi.analyzeError = PlatformException(
+        code: 'CAST_MEDIA_ANALYZE_FAILED',
+        message: '媒体分析失败：无法读取媒体轨道',
+      );
+      await tester.pumpWidget(boil(store, hostApi));
+      await turnOn(tester, hostApi);
+
+      await tester.tap(find.byTooltip('分析当前媒体'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('无法读取媒体轨道'), findsOneWidget);
+      expect(hostApi.analyzeCalls, 1);
+    });
+
+    testWidgets('a generic failure is stringified inside the card', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final store = await openStore();
+      hostApi.analyzeError = StateError('分析通道断开');
+      await tester.pumpWidget(boil(store, hostApi));
+      await turnOn(tester, hostApi);
+
+      await tester.tap(find.byTooltip('分析当前媒体'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('媒体分析失败'), findsOneWidget);
+      expect(find.textContaining('分析通道断开'), findsOneWidget);
+    });
   });
 }

@@ -211,6 +211,190 @@ void main() {
     });
   });
 
+  group('transport controls', () {
+    test('pause sends transportPause without arguments', () async {
+      setMethodHandler((call) {
+        expect(call.method, 'transportPause');
+        expect(call.arguments, isNull);
+        return true;
+      });
+
+      await VirtualReceiverHost().pausePlayback();
+
+      expect(calls.single.method, 'transportPause');
+      expect(calls.single.arguments, isNull);
+    });
+
+    test('resume sends transportResume without arguments', () async {
+      setMethodHandler((call) {
+        expect(call.method, 'transportResume');
+        return true;
+      });
+
+      await VirtualReceiverHost().resumePlayback();
+
+      expect(calls.single.method, 'transportResume');
+    });
+
+    test('stop sends transportStop without arguments', () async {
+      setMethodHandler((call) {
+        expect(call.method, 'transportStop');
+        return true;
+      });
+
+      await VirtualReceiverHost().stopPlayback();
+
+      expect(calls.single.method, 'transportStop');
+    });
+
+    test('seek sends the exact seconds as a double', () async {
+      setMethodHandler((call) {
+        expect(call.method, 'transportSeek');
+        expect(call.arguments, <String, Object?>{'seconds': 78.5});
+        return true;
+      });
+
+      await VirtualReceiverHost().seekPlayback(78.5);
+
+      expect(calls.single.method, 'transportSeek');
+      expect(calls.single.arguments, <String, Object?>{'seconds': 78.5});
+    });
+
+    test('setVolume sends the exact 0..100 int', () async {
+      setMethodHandler((call) {
+        expect(call.method, 'transportSetVolume');
+        expect(call.arguments, <String, Object?>{'volume': 42});
+        return true;
+      });
+
+      await VirtualReceiverHost().setPlaybackVolume(42);
+
+      expect(calls.single.method, 'transportSetVolume');
+      expect(calls.single.arguments, <String, Object?>{'volume': 42});
+    });
+
+    test('transport failures surface PlatformException unchanged', () async {
+      setMethodHandler(
+        (_) => throw PlatformException(code: 'CAST_RECEIVER_NOT_RUNNING'),
+      );
+
+      await expectLater(
+        VirtualReceiverHost().pausePlayback(),
+        throwsA(isA<PlatformException>()),
+      );
+    });
+
+    test('transport failures surface MissingPluginException unchanged',
+        () async {
+      setMethodHandler((_) => throw MissingPluginException());
+
+      await expectLater(
+        VirtualReceiverHost().seekPlayback(10),
+        throwsA(isA<MissingPluginException>()),
+      );
+    });
+  });
+
+  group('media analysis', () {
+    const fullPayload = <String, Object?>{
+      'videoCodec': 'hvc1',
+      'videoCodecName': 'H.265/HEVC',
+      'profile': 'Main',
+      'level': '4.0',
+      'width': 1920,
+      'height': 1080,
+      'frameRate': 25.0,
+      'bitRate': 1500000.0,
+      'durationSeconds': 135.5,
+      'audioCodec': 'mp4a',
+      'audioCodecName': 'AAC',
+      'audioSampleRate': 44100.0,
+      'audioChannels': 2,
+    };
+
+    test('analyzeMedia sends the url and decodes every field', () async {
+      const mediaUrl = 'https://example.com/clips/episode.mp4';
+      setMethodHandler((call) {
+        expect(call.method, 'analyzeMedia');
+        expect(call.arguments, <String, Object?>{'url': mediaUrl});
+        return fullPayload;
+      });
+
+      final info = await VirtualReceiverHost().analyzeMedia(mediaUrl);
+
+      expect(calls.single.method, 'analyzeMedia');
+      expect(info.videoCodec, 'hvc1');
+      expect(info.videoCodecName, 'H.265/HEVC');
+      expect(info.profile, 'Main');
+      expect(info.level, '4.0');
+      expect(info.width, 1920);
+      expect(info.height, 1080);
+      expect(info.frameRate, 25.0);
+      expect(info.bitRate, 1500000.0);
+      expect(info.durationSeconds, 135.5);
+      expect(info.audioCodec, 'mp4a');
+      expect(info.audioCodecName, 'AAC');
+      expect(info.audioSampleRate, 44100.0);
+      expect(info.audioChannels, 2);
+      expect(info.hasVideo, isTrue);
+      expect(info.hasAudio, isTrue);
+      expect(info.toString(), contains('H.265/HEVC'));
+    });
+
+    test('analyzeMedia falls back to safe defaults on a partial payload',
+        () async {
+      setMethodHandler((_) => <String, Object?>{});
+
+      final info = await VirtualReceiverHost()
+          .analyzeMedia('https://example.com/clip.mp4');
+
+      expect(info.videoCodec, '');
+      expect(info.videoCodecName, '');
+      expect(info.profile, '');
+      expect(info.level, '');
+      expect(info.width, 0);
+      expect(info.height, 0);
+      expect(info.frameRate, 0);
+      expect(info.bitRate, 0);
+      expect(info.durationSeconds, 0);
+      expect(info.audioCodec, '');
+      expect(info.audioCodecName, '');
+      expect(info.audioSampleRate, 0);
+      expect(info.audioChannels, 0);
+      expect(info.hasVideo, isFalse);
+      expect(info.hasAudio, isFalse);
+    });
+
+    test('analyzeMedia accepts numeric fields sent as ints', () async {
+      setMethodHandler(
+        (_) => <String, Object?>{
+          'frameRate': 30,
+          'bitRate': 2400000,
+          'audioSampleRate': 48000,
+        },
+      );
+
+      final info = await VirtualReceiverHost()
+          .analyzeMedia('https://example.com/clip.mp4');
+
+      expect(info.frameRate, 30.0);
+      expect(info.bitRate, 2400000.0);
+      expect(info.audioSampleRate, 48000.0);
+    });
+
+    test('analyzeMedia surfaces native failures unchanged', () async {
+      setMethodHandler(
+        (_) => throw PlatformException(code: 'CAST_MEDIA_ANALYZE_FAILED'),
+      );
+
+      await expectLater(
+        VirtualReceiverHost()
+            .analyzeMedia('https://example.com/clip.mp4'),
+        throwsA(isA<PlatformException>()),
+      );
+    });
+  });
+
   group('status stream', () {
     test('decodes a running PLAYING snapshot with media url', () async {
       mockStatusStream();

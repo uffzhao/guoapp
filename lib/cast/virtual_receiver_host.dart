@@ -129,6 +129,42 @@ class VirtualReceiverHost {
   /// the caller unchanged for UI-level Chinese messaging.
   Future<void> playUrl(String url) =>
       _methodChannel.invokeMethod<void>('playUrl', {'url': url});
+
+  /// Pauses the current item on the running receiver.
+  /// Errors propagate unchanged for UI-level Chinese messaging.
+  Future<void> pausePlayback() =>
+      _methodChannel.invokeMethod<void>('transportPause');
+
+  /// Resumes playback of the current item.
+  Future<void> resumePlayback() =>
+      _methodChannel.invokeMethod<void>('transportResume');
+
+  /// Stops playback and resets the position natively.
+  Future<void> stopPlayback() =>
+      _methodChannel.invokeMethod<void>('transportStop');
+
+  /// Seeks to an absolute position in seconds (must be >= 0 natively).
+  Future<void> seekPlayback(double seconds) =>
+      _methodChannel.invokeMethod<void>('transportSeek', {'seconds': seconds});
+
+  /// Sets the renderer volume; the native valid domain is the UPnP 0..100
+  /// range.
+  Future<void> setPlaybackVolume(int volume) =>
+      _methodChannel
+          .invokeMethod<void>('transportSetVolume', {'volume': volume});
+
+  /// Analyzes the media at [url] with AVFoundation and returns its codec /
+  /// profile / level / resolution / frame-rate / bitrate parameters,
+  /// replacing host-side ffprobe during on-device verification.
+  Future<CastMediaProbeInfo> analyzeMedia(String url) async {
+    final result = await _methodChannel.invokeMethod<Map>(
+      'analyzeMedia',
+      {'url': url},
+    );
+    return CastMediaProbeInfo.fromJson(
+      (result ?? const {}).cast<String, Object?>(),
+    );
+  }
 }
 
 /// Starts the on-device virtual TV receiver at app startup when the user has
@@ -229,4 +265,76 @@ class CastPlaybackHealth {
       'timeControlStatus: $timeControlStatus, viewCount: $viewCount, '
       'readyForDisplayCount: $readyForDisplayCount, layer: ${layerWidth}x$layerHeight, '
       'position: $position, duration: $duration)';
+}
+
+/// Codec / profile / level / resolution / bitrate parameters decoded from the
+/// native `analyzeMedia` reply for the debug-page media analysis card.
+///
+/// Every field has a safe default so a partial track layout or an older native
+/// payload never crashes the card.
+class CastMediaProbeInfo {
+  const CastMediaProbeInfo({
+    this.videoCodec = '',
+    this.videoCodecName = '',
+    this.profile = '',
+    this.level = '',
+    this.width = 0,
+    this.height = 0,
+    this.frameRate = 0,
+    this.bitRate = 0,
+    this.durationSeconds = 0,
+    this.audioCodec = '',
+    this.audioCodecName = '',
+    this.audioSampleRate = 0,
+    this.audioChannels = 0,
+  });
+
+  /// Raw sample-entry fourCC (e.g. `hvc1`, `avc1`); empty without a video track.
+  final String videoCodec;
+
+  /// Human-readable codec family (e.g. `H.265/HEVC`).
+  final String videoCodecName;
+  final String profile;
+  final String level;
+  final int width;
+  final int height;
+  final double frameRate;
+
+  /// Estimated video bitrate in bits per second.
+  final double bitRate;
+  final double durationSeconds;
+
+  /// Raw audio codec fourCC (e.g. `mp4a` / `aac `); empty without audio.
+  final String audioCodec;
+  final String audioCodecName;
+  final double audioSampleRate;
+  final int audioChannels;
+
+  bool get hasVideo => videoCodec.isNotEmpty;
+  bool get hasAudio => audioCodec.isNotEmpty;
+
+  factory CastMediaProbeInfo.fromJson(Map<String, Object?> json) {
+    return CastMediaProbeInfo(
+      videoCodec: json['videoCodec'] as String? ?? '',
+      videoCodecName: json['videoCodecName'] as String? ?? '',
+      profile: json['profile'] as String? ?? '',
+      level: json['level'] as String? ?? '',
+      width: (json['width'] as num?)?.toInt() ?? 0,
+      height: (json['height'] as num?)?.toInt() ?? 0,
+      frameRate: (json['frameRate'] as num?)?.toDouble() ?? 0,
+      bitRate: (json['bitRate'] as num?)?.toDouble() ?? 0,
+      durationSeconds: (json['durationSeconds'] as num?)?.toDouble() ?? 0,
+      audioCodec: json['audioCodec'] as String? ?? '',
+      audioCodecName: json['audioCodecName'] as String? ?? '',
+      audioSampleRate: (json['audioSampleRate'] as num?)?.toDouble() ?? 0,
+      audioChannels: (json['audioChannels'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  @override
+  String toString() =>
+      'CastMediaProbeInfo(video: $videoCodecName $profile $level '
+      '${width}x$height @${frameRate}fps, bitRate: $bitRate, '
+      'duration: $durationSeconds, audio: $audioCodecName '
+      '$audioSampleRate Hz x$audioChannels)';
 }

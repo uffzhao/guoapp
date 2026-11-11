@@ -109,6 +109,17 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
     widget.store,
   );
 
+  // In-page transport card (Task 27).
+  bool _transportBusy = false;
+  String? _transportError;
+  double? _seekDrag;
+  double? _volumeDrag;
+
+  // Built-in media analysis card (Task 27).
+  bool _probeBusy = false;
+  String? _probeError;
+  CastMediaProbeInfo? _probeInfo;
+
   @override
   void initState() {
     super.initState();
@@ -477,6 +488,150 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
     }
   }
 
+  // --- In-page transport (Task 27) -----------------------------------------
+
+  /// Runs one transport command with shared busy/error handling. Native
+  /// error text already is Chinese; generic errors are wrapped in Chinese.
+  Future<void> _runTransport(Future<void> Function() command) async {
+    if (_transportBusy) return;
+    setState(() {
+      _transportBusy = true;
+      _transportError = null;
+    });
+    try {
+      await command();
+      if (!mounted) return;
+      setState(() => _transportBusy = false);
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _transportBusy = false;
+        _transportError = error.message ?? error.code;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _transportBusy = false;
+        _transportError = '播控失败：$error';
+      });
+    }
+  }
+
+  void _commitSeek(double seconds) {
+    setState(() => _seekDrag = null);
+    unawaited(_runTransport(() => _host.seekPlayback(seconds)));
+  }
+
+  void _commitVolume(double value) {
+    setState(() => _volumeDrag = null);
+    unawaited(_runTransport(() => _host.setPlaybackVolume(value.round())));
+  }
+
+  // --- Copy helpers (Task 27) ----------------------------------------------
+
+  void _showCopiedSnack(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
+    );
+  }
+
+  Future<void> _copyMediaUrl() async {
+    final url = _status.mediaUrl;
+    if (url == null || url.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!mounted) return;
+    _showCopiedSnack('已复制媒体地址');
+  }
+
+  // --- Built-in media analysis (Task 27) -----------------------------------
+
+  String? get _currentMediaUrl {
+    final url = _status.mediaUrl;
+    return (url != null && url.isNotEmpty) ? url : null;
+  }
+
+  Future<void> _analyzeMedia() async {
+    final url = _currentMediaUrl;
+    if (url == null || _probeBusy) return;
+    setState(() {
+      _probeBusy = true;
+      _probeError = null;
+    });
+    try {
+      final info = await _host.analyzeMedia(url);
+      if (!mounted) return;
+      setState(() {
+        _probeBusy = false;
+        _probeInfo = info;
+      });
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _probeBusy = false;
+        _probeError = error.message ?? error.code;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _probeBusy = false;
+        _probeError = '媒体分析失败：$error';
+      });
+    }
+  }
+
+  Future<void> _copyProbeReport() async {
+    final info = _probeInfo;
+    if (info == null) return;
+    await Clipboard.setData(ClipboardData(text: _buildProbeReport(info)));
+    if (!mounted) return;
+    _showCopiedSnack('已复制分析信息');
+  }
+
+  /// Whole-number doubles render without a decimal point (25.0 -> "25");
+  /// others keep up to two decimals with trailing zeros trimmed
+  /// (29.97 -> "29.97", 29.50 -> "29.5").
+  String _trimNumber(double value) {
+    if (value == value.roundToDouble()) return value.toInt().toString();
+    return value.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
+  String _formatBitRate(double bitsPerSecond) {
+    if (bitsPerSecond >= 1000000) {
+      return '${_trimNumber(bitsPerSecond / 1000000)} Mbps';
+    }
+    return '${_trimNumber(bitsPerSecond / 1000)} kbps';
+  }
+
+  String _buildProbeReport(CastMediaProbeInfo info) {
+    final lines = <String>['媒体分析结果'];
+    if (info.hasVideo) {
+      lines.add('视频编码：${info.videoCodecName}（${info.videoCodec}）');
+      if (info.profile.isNotEmpty) {
+        lines.add('编码档位：${info.profile} ${info.level}');
+      }
+      if (info.width > 0) {
+        lines.add('分辨率：${info.width} × ${info.height}');
+      }
+    }
+    // Self-gated like the on-card rows: partial payloads keep these lines
+    // even when codec metadata is absent.
+    if (info.frameRate > 0) {
+      lines.add('帧率：${_trimNumber(info.frameRate)} fps');
+    }
+    if (info.bitRate > 0) lines.add('码率：${_formatBitRate(info.bitRate)}');
+    if (info.durationSeconds > 0) {
+      lines.add('时长：${formatRelTime(info.durationSeconds)}');
+    }
+    if (info.hasAudio) {
+      lines.add('音频编码：${info.audioCodecName}（${info.audioCodec}）');
+      if (info.audioSampleRate > 0) {
+        lines.add('采样率：${_trimNumber(info.audioSampleRate)} Hz');
+      }
+      if (info.audioChannels > 0) lines.add('声道：${info.audioChannels}');
+    }
+    return lines.join('\n');
+  }
+
   @override
   Widget build(BuildContext context) {
     _repository = AppScope.of(context).repository;
@@ -505,6 +660,10 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
         _statusCard(context),
         const SizedBox(height: 12),
         _urlPlayCard(context),
+        const SizedBox(height: 12),
+        _transportCard(context),
+        const SizedBox(height: 12),
+        _mediaAnalysisCard(context),
         const SizedBox(height: 12),
         _healthCard(context),
         const SizedBox(height: 12),
@@ -574,8 +733,46 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
         SettingsTile(title: '播放状态', value: _stateLabel(_status.state)),
         SettingsTile(title: '进度', value: '$position / $duration'),
         SettingsTile(title: '音量', value: volume),
-        SettingsTile(title: '当前媒体', subtitle: _status.mediaUrl ?? '暂无投屏内容'),
+        _currentMediaTile(context),
       ],
+    );
+  }
+
+  /// 当前媒体地址：可长按选择的 SelectableText + 一键复制，便于把地址贴到
+  /// 其他工具核对；无媒体时复制按钮禁用。
+  Widget _currentMediaTile(BuildContext context) {
+    final theme = Theme.of(context);
+    final mediaUrl = _status.mediaUrl;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '当前媒体',
+                  style: theme.textTheme.bodyLarge,
+                ),
+              ),
+              IconButton(
+                tooltip: '复制媒体地址',
+                visualDensity: VisualDensity.compact,
+                onPressed: mediaUrl == null ? null : _copyMediaUrl,
+                icon: const Icon(Icons.copy_rounded, size: 20),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          SelectableText(
+            mediaUrl ?? '暂无投屏内容',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -641,6 +838,245 @@ class _VirtualTvDebugPageState extends State<VirtualTvDebugPage> {
             ],
           ),
         ),
+      ],
+    );
+  }
+
+  /// 页内播控卡：不离开调试页即可暂停 / 继续 / 停止、拖动进度与音量。
+  /// 运行态与媒体是否存在共同门控按钮，避免向空闲接收器下发无效指令。
+  Widget _transportCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final controlsEnabled = _running && _status.hasMedia && !_transportBusy;
+    final seekEnabled = controlsEnabled && _status.duration > 0;
+    final volumeEnabled = _running && !_transportBusy;
+
+    final seekMax = _status.duration > 0 ? _status.duration : 1.0;
+    final seekValue = (_seekDrag ?? _status.position)
+        .clamp(0.0, seekMax)
+        .toDouble();
+    final volumeValue = (_volumeDrag ?? _status.volume.toDouble())
+        .clamp(0.0, 100.0)
+        .toDouble();
+
+    return SettingsCard(
+      children: [
+        const SettingsTile(
+          title: '播控',
+          subtitle: '不离开本页即可暂停、继续、停止，拖动进度与调节接收器音量',
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            spacing: 20,
+            children: [
+              IconButton.filledTonal(
+                tooltip: '暂停',
+                onPressed: controlsEnabled
+                    ? () => unawaited(_runTransport(_host.pausePlayback))
+                    : null,
+                iconSize: 30,
+                icon: const Icon(Icons.pause_rounded),
+              ),
+              IconButton.filled(
+                tooltip: '继续播放',
+                onPressed: controlsEnabled
+                    ? () => unawaited(_runTransport(_host.resumePlayback))
+                    : null,
+                iconSize: 30,
+                icon: const Icon(Icons.play_arrow_rounded),
+              ),
+              IconButton(
+                tooltip: '停止',
+                onPressed: controlsEnabled
+                    ? () => unawaited(_runTransport(_host.stopPlayback))
+                    : null,
+                iconSize: 30,
+                icon: const Icon(Icons.stop_rounded),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 64,
+                child: Text(
+                  formatRelTime(seekValue),
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              Expanded(
+                child: Slider(
+                  key: const ValueKey<String>('transport-seek-slider'),
+                  value: seekValue,
+                  max: seekMax,
+                  onChanged: seekEnabled
+                      ? (value) => setState(() => _seekDrag = value)
+                      : null,
+                  onChangeEnd: seekEnabled ? _commitSeek : null,
+                ),
+              ),
+              SizedBox(
+                width: 64,
+                child: Text(
+                  formatRelTime(seekMax),
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 16, 4),
+          child: Row(
+            children: [
+              Icon(
+                volumeValue == 0
+                    ? Icons.volume_off_rounded
+                    : Icons.volume_down_rounded,
+                size: 22,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              Expanded(
+                child: Slider(
+                  key: const ValueKey<String>('transport-volume-slider'),
+                  value: volumeValue,
+                  max: 100,
+                  onChanged: volumeEnabled
+                      ? (value) => setState(() => _volumeDrag = value)
+                      : null,
+                  onChangeEnd: volumeEnabled ? _commitVolume : null,
+                ),
+              ),
+              SizedBox(
+                width: 34,
+                child: Text(
+                  '${volumeValue.round()}',
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_transportError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: Text(
+              _transportError!,
+              style: TextStyle(color: theme.colorScheme.error, fontSize: 12),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 媒体分析卡：对当前媒体地址做原生 AVFoundation 探测，输出编码族 /
+  /// Profile·Level / 分辨率 / 帧率 / 码率 / 音频参数，并支持整份报告复制。
+  Widget _mediaAnalysisCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final url = _currentMediaUrl;
+    final info = _probeInfo;
+    return SettingsCard(
+      children: [
+        SettingsTile(
+          title: '媒体分析',
+          subtitle: '读取当前媒体的编码（H.265/H.264）、Profile/Level、分辨率、帧率、码率与音频参数，替代手工 ffprobe',
+          trailing: IconButton(
+            tooltip: '分析当前媒体',
+            visualDensity: VisualDensity.compact,
+            onPressed: (url == null || _probeBusy) ? null : _analyzeMedia,
+            icon: _probeBusy
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.science_rounded, size: 20),
+          ),
+        ),
+        if (url == null)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Text(
+              '暂无当前媒体，投屏或播放后可分析',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
+        if (_probeError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              _probeError!,
+              style: TextStyle(color: theme.colorScheme.error, fontSize: 12),
+            ),
+          ),
+        if (info != null) ...[
+          if (info.hasVideo) ...[
+            SettingsTile(
+              title: '视频编码',
+              value: '${info.videoCodecName}（${info.videoCodec}）',
+            ),
+            if (info.profile.isNotEmpty)
+              SettingsTile(
+                title: '编码档位',
+                value: '${info.profile} ${info.level}',
+              ),
+            if (info.width > 0)
+              SettingsTile(
+                title: '分辨率',
+                value: '${info.width} × ${info.height}',
+              ),
+          ],
+          // Frame rate / bitrate self-gate on their own fields so a partial
+          // payload missing codec metadata still renders the available rows.
+          if (info.frameRate > 0)
+            SettingsTile(
+              title: '帧率',
+              value: '${_trimNumber(info.frameRate)} fps',
+            ),
+          if (info.bitRate > 0)
+            SettingsTile(title: '码率', value: _formatBitRate(info.bitRate)),
+          if (info.durationSeconds > 0)
+            SettingsTile(
+              title: '时长',
+              value: formatRelTime(info.durationSeconds),
+            ),
+          if (info.hasAudio) ...[
+            SettingsTile(
+              title: '音频编码',
+              value: '${info.audioCodecName}（${info.audioCodec}）',
+            ),
+            if (info.audioSampleRate > 0)
+              SettingsTile(
+                title: '采样率',
+                value: '${_trimNumber(info.audioSampleRate)} Hz',
+              ),
+            if (info.audioChannels > 0)
+              SettingsTile(title: '声道', value: '${info.audioChannels}'),
+          ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 12, 12),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton.tonalIcon(
+                onPressed: _copyProbeReport,
+                icon: const Icon(Icons.copy_rounded, size: 18),
+                label: const Text('复制分析信息'),
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }

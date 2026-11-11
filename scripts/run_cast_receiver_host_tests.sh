@@ -21,6 +21,7 @@ CORE_DIR="$PKG_DIR/Sources/CastReceiverCore"
 PRODUCTION_FILES=(
   CastDLNAProtocol
   CastMediaEngine
+  CastMediaProbe
   CastPlaybackStateMachine
   CastAVPlayerEngine
   CastSsdpResponder
