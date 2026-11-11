@@ -552,7 +552,7 @@
   - `test/ui/cast/virtual_tv_debug_page_test.dart`：`_FakeHost implements VirtualReceiverHost` 补 `playUrl` 实现（`playUrlCalls`/`playUrlArguments` 记录 + `playUrlError` 接缝，与 `rebindViews` 同范式），消除接口新增成员导致的 `non_abstract_class_inherits_abstract_member` 分析错误；接缝供 Task 23 widget 测试使用。
   - 质量门：`flutter analyze` 0 issue；全量 `flutter test --coverage` 475/475（Round 31 基线 472 +3）；`virtual_receiver_host.dart` lcov LF:64/LH:64 零未覆盖行；`cd native && go test -race -count=1 ./...` ok 39.5s（零 Go 改动）；零 Swift 改动，宿主 XCTest 37 例基线不变。
 
-## [ ] Task 23: 投屏上下文持久化 + 调试页「URL 播放」卡（FR-21，用户问题 A 主交付）
+## [x] Task 23: 投屏上下文持久化 + 调试页「URL 播放」卡（FR-21，用户问题 A 主交付，Round 33 完成）
 - **Priority**: high
 - **Depends On**: Task 22
 - **Description**:
@@ -571,6 +571,13 @@
   - `programmatic` TR-23.5: widget 测试——重播成功路径 fake repository 返回明文 plan：resolve 被调用、playUrl 收到新 plan.url、旧会话 release 先于新会话登记；返回非空 decryptionKey 时新会话立即 release、不调 playUrl、展示中文错误
   - `programmatic` TR-23.6: widget 测试——页面 dispose 释放持有的重播会话（`Future.sync` 断言 release 调用），无会话泄漏；新增/改动 Dart 文件 lcov 零未覆盖行
 - **Notes**: 调试页无 1s 轮询 Timer，但 status 事件流持续，widget 测试仍禁用 `pumpAndSettle`、用显式 `pump`；持久化只存索引数据不存 URL/token（Open Question 已决策）。
+- **完成证据（Round 33，纯 Dart TDD，零 Go/Swift/工程文件改动，commit `05e6a62`）**：
+  - TR-23.1：新增 `test/cast/cast_playback_context_test.dart` 13 例——`CastPlaybackContext` toJson/fromJson round-trip（drama.id/episode.id/episodeIndex/标题全等）、toJson 仅含目录索引字段无 url/session、非 map/缺 drama/缺 episode/缺 episodeIndex/缺 episodeNumber/类型异常 6 类坏载荷安全返 null 不抛。
+  - TR-23.2：同文件 5 例 store 行为——未 save 时 load 为 null、save→load 闭环、重启（新 store 实例读同一 SharedPreferences）后仍可读、clear 后 null、损坏持久化字符串解析为 null 不抛。
+  - TR-23.3：`test/cast/cast_service_test.dart` 新增 `cast context persistence` 组 5 例（`_FakeContextStore` 接缝）——connect 成功保存当前剧/集/index、next 成功保存新集、未注入 store 零 save 调用、connect 播放前失败不保存、不支持的 plan 失败不保存；构造参数声明为 `late final CastContextStore?`（initializing-formal 与 nullable 默认不兼容，在构造体赋值）。
+  - TR-23.4/23.5/23.6：`test/ui/cast/virtual_tv_debug_page_test.dart` 新增 `standalone url playback card` 组 17 例（文件总计 48 例）——未运行两按钮禁用、mediaUrl 预填且获焦/手动编辑后停止同步、非法 scheme 中文报错且不触通道、合法 URL 精确单次 `playUrl({'url':...})`、PlatformException/通用异常卡内中文反馈、无上下文时重播禁用、重播 resolve→先 release 旧会话→playUrl 新 plan.url→登记新会话的顺序断言、非空 decryptionKey/空 url 两类不支持 plan 立即 release 不播放且报「当前集暂不支持投屏…」、resolve 失败经 `castResolveErrorMessage` 出中文、release 失败不阻断播放、dispose 经 `Future.sync` 回收持有的重播会话、playUrl 在途 dispose（`playUrlGate` Completer 接缝）后 unmounted 分支释放新 plan 且 dispose 后无 setState。
+  - 数据契约：`CastPlaybackContext` 只承载 `Drama`/`Episode`/`episodeIndex`/标题（经 `Drama.toJson/fromJson` 与 `Episode.raw` 重建），LocalStore 新键 `castLastContext` 走 `_queue` 写链；重播地址一律点击时新鲜 `repository.resolve`，不持久化任何 URL/token/会话 id。
+  - 质量门全绿：`flutter analyze` 0 issue；`flutter test --coverage --dart-define=DISABLE_REMOTE_IMAGES=true` **510/510**（Round 32 基线 475 +35）；lcov 零未覆盖——`cast_playback_context.dart` 31/31、`cast_service.dart` 329/329、`virtual_tv_debug_page.dart` 372/372、`virtual_receiver_host.dart` 64/64，`local_store.dart` 新增行（395-402/543-544）全命中（545-547 为既有 `setPlayerVolume` 历史未覆盖，非本轮 diff）；`cd native && go test -race -count=1 ./...` ok 43.1s（零 Go 改动）；`scripts/run_cast_receiver_host_tests.sh` 37/37（零 Swift 改动）。`ios/Podfile.lock` 保持 untracked，pbxproj/xcconfig/entitlements 零 diff。
 
 ## [ ] Task 24: SSDP 固定标准 HOST + ssdp:all 兼容探测（FR-22，用户问题 B 协议侧）
 - **Priority**: high
