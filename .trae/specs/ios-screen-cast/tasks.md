@@ -627,3 +627,26 @@
   - `programmatic` TR-26.2: 真机 syslog（`castdiag`）/app.log 取证：playUrl 的 `av load/av ready`、固定 HOST 报文、授权后单次自动 rescan、Go `session_end` 平衡
   - `human-judgment` TR-26.3: 真实电视（或 Mac 假 DMR）发现到断连的完整矩阵复核
 - **Notes**: 外部条件未满足前保持 `[ ]`，不得推测关闭；代码侧质量门（analyze 0 / Flutter 472 基线只增 / go -race / Swift host 33 基线只增）在 Task 21–25 内闭环，不依赖本任务。
+
+---
+
+## [x] Task 27: 虚拟电视调试页播控 + 当前媒体可复制 + 媒体编码分析（Round 34，用户真机验证增强）
+- **Priority**: high
+- **Depends On**: Task 23（URL 播放卡已提供 mediaUrl 预填与独立播放）
+- **动机**: 用户在真机验证投屏画面时需要三件事——① 不离开调试页即可遥控接收器（播放/暂停/停止/Seek/音量），不必退回播放页面板；② 「当前媒体」URL 可一键复制，便于贴到其他工具核对；③ 一个随 App 内置的媒体分析工具，直接读出当前 URL 的编码族（H.265/H.264）、profile/level、分辨率、帧率、码率与音频参数，替代手工 ffprobe。
+- **Description**:
+  - Swift 新增 `ios/Runner/CastReceiver/CastMediaProbe.swift`（Flutter-free，入宿主 SwiftPM 包）：纯函数四字符码映射（hvc1/hev1→H.265/HEVC、avc1→H.264/AVC、mp4a→AAC 等）、avcC/hvcC 字节解析 profile/level（截断数据安全返 nil）；`CastMediaProbe.analyze(url:completion:)` 经 AVURLAsset + `loadValuesAsynchronously(forKeys:)`（iOS 15.1 兼容，不用 iOS16 async API）提取视频轨 formatDescription/编码尺寸/nominalFrameRate/estimatedDataRate 与音频轨 ASBD 采样率/声道，completion 回主线程。
+  - `CastVirtualReceiver`：`Lifecycle` 增 `invalidArgument`；新增 5 个串行队列播控方法 `pausePlayback/resumePlayback/stopPlayback/seekPlayback(seconds:)/setPlaybackVolume(_:)`，非 running 回 `.notRunning`、参数非法回 `.invalidArgument`，合法才触引擎。
+  - `CastReceiverBridge`：MethodChannel 增 `transportPause/transportResume/transportStop/transportSeek/transportSetVolume` 与 `analyzeMedia`（载荷 `{'url': ...}`，错误码 `CAST_INVALID_ARGUMENT`/`CAST_INVALID_URL`/`CAST_MEDIA_ANALYZE_FAILED`/`CAST_RECEIVER_NOT_RUNNING`）。
+  - Dart `virtual_receiver_host.dart`：5 个播控薄封装 + `CastMediaProbeInfo` 模型（fromJson 安全默认值）+ `analyzeMedia(url)`。
+  - `virtual_tv_debug_page.dart`：状态卡「当前媒体」改 `SelectableText` + 复制 IconButton（Clipboard + SnackBar，无 URL 时禁用）；新增「播控」卡（播放/暂停/停止 IconButton + Seek/音量 Slider，拖拽本地态、onChangeEnd 提交，无媒体时禁用，错误卡内中文）；新增「媒体分析」卡（分析 URL 输入框当前值、结果行：视频编码/Profile·Level/分辨率/帧率/码率/时长 + 音频编码/采样率/声道，「复制信息」复制整份报告，忙态/错误中文内联）。
+- **Acceptance Criteria Addressed**: AC-24（页面内播控）、AC-25（媒体 URL 可复制）、AC-26（媒体基础参数分析）
+- **Test Requirements**:
+  - `programmatic` TR-27.1: 宿主 XCTest——四字符码映射、avcC（profile_idc/level_idc）与 hvcC（general_profile_idc/general_level_idc）解析正确，截断/过短 Data 返 nil 不崩
+  - `programmatic` TR-27.2: 宿主 XCTest——idle 调播控回 notRunning 且假引擎零交互；running 态 pause/resume/stop/seek/volume 精确转发；负数 seek、越界 volume 回 invalidArgument 且引擎零交互
+  - `programmatic` TR-27.3: Dart 通道测试——5 个播控方法 method/arguments 精确、异常原样透传；analyzeMedia 完整载荷解析与缺省回退、PlatformException 透传
+  - `programmatic` TR-27.4: widget 测试——当前媒体 URL 可选择且复制按钮写入 Clipboard（无 URL 无复制按钮）；播控卡无媒体禁用、播放/暂停/停止/Seek/音量触发精确通道调用、错误中文内联
+  - `programmatic` TR-27.5: widget 测试——分析按钮无 URL 禁用；点击以输入框 URL 调 analyzeMedia，结果行渲染编码/分辨率/profile 等；PlatformException 出中文；复制信息按钮写入 Clipboard
+  - `programmatic` TR-27.6: 新增/改动 Dart 文件 lcov 零未覆盖行；`flutter analyze` 0 issue；`go test -race` 绿（Go 零改动）；`run_cast_receiver_host_tests.sh` 全绿且只增不减
+- **Notes**: AVAsset 加载属薄边界（宿主测试无视频夹具），易错的 profile/level 逻辑全部下沉纯函数测试；pbxproj 仅文件引用四处登记（DCAA/DCAB…13），签名/工作区噪声提交前 restore，Podfile.lock 保持 untracked。
+- **Completion (Round 34)**: TR-27.1..27.6 全部落地；宿主 XCTest 55/55（+18）、Flutter 535/535（+25）、analyze 0 issue、两个改动 Dart 文件 lcov 零未覆盖、Go race ok（零 Go 改动）；真机端到端复核随 Task 26 外部阻塞。详见 progress.md Round 34。
