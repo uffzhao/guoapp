@@ -1,7 +1,13 @@
 name: Build app packages
 
+# 出包/发布链路仅手动触发（prepare 还会校验 main 分支与版本号）；
+# PR 与 main 推送只跑 checks 和 ios-simulator-cast 回归，不产出发布物。
 on:
   workflow_dispatch:
+  pull_request:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -49,6 +55,7 @@ jobs:
         continue-on-error: true
 
   prepare:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -80,6 +87,7 @@ jobs:
 
   android:
     needs: prepare
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy: &editions
@@ -160,6 +168,7 @@ jobs:
 
   windows:
     needs: prepare
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 45
     strategy: *editions
@@ -189,6 +198,7 @@ jobs:
 
   ios:
     needs: prepare
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 60
     strategy: *editions
@@ -221,8 +231,53 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # 模拟器端到端回归：起宿主 mock DLNA Renderer，驱动真实投屏面板完成
+  # SSDP 发现 + description 解析。只依赖 loopback 探测，无需真机/电视。
+  # 不加入 release 的 needs，因此不会阻塞手动出包。
+  ios-simulator-cast:
+    name: iOS simulator DLNA discovery regression
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - *setup-python
+      - *setup-go
+      - *setup-flutter
+      - name: Check Xcode and CocoaPods
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode-select -p
+          xcodebuild -version
+          if ! command -v pod >/dev/null 2>&1; then
+            brew install cocoapods
+          fi
+          pod --version
+          go version
+          flutter --version
+          flutter precache --ios
+      - run: flutter pub get --enforce-lockfile
+      - name: Build DuanjuCore simulator slice
+        run: python3 scripts/build_ios.py --core-only --simulator
+      - name: Install CocoaPods dependencies
+        working-directory: ios
+        run: pod install
+      - name: Run DLNA discovery regression on simulator
+        run: bash scripts/run_cast_discovery_sim_test.sh
+        env:
+          GUO_WAIT_SECONDS: '30'
+      - name: Upload simulator cast evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-sim-cast-logs
+          path: build/cast-sim/
+          if-no-files-found: warn
+          retention-days: 14
+
   macos:
     needs: prepare
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 60
     strategy: *editions
@@ -257,6 +312,7 @@ jobs:
 
   release:
     needs: [checks, prepare, android, windows, ios, macos]
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

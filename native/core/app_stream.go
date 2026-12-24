@@ -6,16 +6,20 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,15 +34,26 @@ type nativeStreamAsset struct {
 }
 
 type nativeStreamSession struct {
-	credentials  *providerMediaCredentials
-	mu           sync.Mutex
-	assets       map[string]nativeStreamAsset
-	referer      string
-	key          []byte
-	ctx          context.Context
-	cancel       context.CancelFunc
-	lastUsed     time.Time
-	diagnosticID string
+	credentials   *providerMediaCredentials
+	mu            sync.Mutex
+	assets        map[string]nativeStreamAsset
+	referer       string
+	key           []byte
+	cencKey       []byte
+	cencIdx       *cencIndex
+	cencHeader    []byte // ftyp + 剥离后的 moov
+	cencMdatOut   int64  // 输出流中 mdat 的起始偏移
+	cencMdatOrig  int64  // 原始文件中 mdat 的起始偏移
+	cencTotalOrig int64  // 原始文件总大小
+	cencReady     bool
+	serveWG       sync.WaitGroup // 在途 HTTP 请求计数；session_end 汇总前等待解密计数落账
+	cencServes    atomic.Int64   // CENC mdat 请求计数
+	cencSamples   atomic.Int64   // 累计解密 sample 数
+	cencBytes     atomic.Int64   // 累计解密字节数
+	ctx           context.Context
+	cancel        context.CancelFunc
+	lastUsed      time.Time
+	diagnosticID  string
 }
 
 type nativeStreamServer struct {
@@ -83,14 +98,14 @@ func newNativeStreamServer(d *Downloader) (*nativeStreamServer, error) {
 	return stream, nil
 }
 
-func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, string) {
+func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, string, bool) {
 	tokenBytes := make([]byte, 24)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		panic(err)
 	}
 	token := hex.EncodeToString(tokenBytes)
 	ctx, cancel := context.WithCancel(providerMediaContext(context.Background(), media.credentials))
-	session := &nativeStreamSession{assets: map[string]nativeStreamAsset{}, referer: media.Referer, key: media.HLSKey, ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.credentials, diagnosticID: nativeStreamID(token)}
+	session := &nativeStreamSession{assets: map[string]nativeStreamAsset{}, referer: media.Referer, key: media.HLSKey, cencKey: media.CENCKey, ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.credentials, diagnosticID: nativeStreamID(token)}
 	stream.mu.Lock()
 	for id, old := range stream.sessions {
 		if time.Since(old.lastUsed) > 10*time.Minute {
@@ -123,7 +138,150 @@ func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, strin
 	if isHLS || strings.Contains(entry.contentType, "mpegurl") {
 		entry.kind = "entry_playlist"
 	}
-	return stream.nativeAsset(token, session, entry), token
+	// CENC 预判：MP4 且带 CENCKey 时尝试代理解密；失败则回退到 libmpv
+	cencProxied := false
+	if len(media.CENCKey) > 0 && !isHLS {
+		cencProxied = stream.nativePrepareCENC(session, media)
+	}
+	return stream.nativeAsset(token, session, entry), token, cencProxied
+}
+
+// nativePrepareCENC 预判 CENC 媒体是否可由代理解密。
+// 成功则填充 session.cencIdx/cencHeader/cencMdatOut/cencMdatOrig/cencTotalOrig 并返回 true；
+// 失败（不支持的变体或网络错误）则清空 session.cencKey 并返回 false（回退到 libmpv 解密）。
+func (stream *nativeStreamServer) nativePrepareCENC(session *nativeStreamSession, media providerMedia) bool {
+	if len(session.cencKey) == 0 {
+		return false
+	}
+	info := nativeStreamDiagnostic{session: session.diagnosticID}
+	fallback := func(reason string) bool {
+		session.cencKey = nil
+		cencPlatformLog("fallback session=" + session.diagnosticID + " reason=" + reason)
+		stream.nativeLog(info, "cenc_fallback", media.URL, "reason="+reason, 0, "video/mp4")
+		return false
+	}
+	// 总体 30s 上限兜底；每次尝试独立 10s 超时——首次连接卡住时不能饿死后续重试。
+	parentCtx, cancelParent := context.WithTimeout(providerMediaContext(context.Background(), media.credentials), 30*time.Second)
+	defer cancelParent()
+	// 红果 CDN 实测会偶发在传输中途断连：响应头声明完整长度、body 只到半截
+	// （Content-Length=6492535 实得 3472108）。半截头会让 mdat box 越界，
+	// 被误判成「不支持的变体」而整会话回退，因此对传输错误/截断做有限重试；
+	// 非 200/206 状态（如签名过期 403）不可恢复，立即回退并单独归因。
+	var headerBytes []byte
+	var headResp *http.Response
+	lastReason := "head_unavailable"
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		attemptCtx, cancelAttempt := context.WithTimeout(parentCtx, 10*time.Second)
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, media.URL, nil)
+		if err != nil {
+			cancelAttempt()
+			return fallback("new_request")
+		}
+		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Referer", session.referer)
+		req.Header.Set("Range", "bytes=0-33554431") // 前 32MB 应覆盖 ftyp+moov
+		resp, err := stream.nativeRequest(req)
+		if err != nil {
+			cancelAttempt()
+			lastReason = "upstream_" + nativeStreamError(err)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+			status := resp.StatusCode
+			resp.Body.Close()
+			cancelAttempt()
+			return fallback(fmt.Sprintf("head_status=%d", status))
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		want := resp.ContentLength // 缺失 Content-Length（连接关闭定界）时回退用 Content-Range 跨度
+		if s, e, ok := parseContentRangeSpan(resp.Header.Get("Content-Range")); ok && want < 0 {
+			want = e - s + 1
+		}
+		complete := readErr == nil && (want < 0 || int64(len(body)) == want)
+		resp.Body.Close()
+		cancelAttempt()
+		if complete {
+			headerBytes = body
+			headResp = resp
+			break
+		}
+		if readErr != nil {
+			lastReason = "head_read:" + nativeStreamError(readErr)
+		} else {
+			lastReason = fmt.Sprintf("head_short_body=%d/%d", len(body), want)
+		}
+	}
+	if headResp == nil {
+		return fallback(lastReason)
+	}
+	if cr := headResp.Header.Get("Content-Range"); cr != "" {
+		if i := strings.LastIndex(cr, "/"); i >= 0 {
+			if t, perr := strconv.ParseInt(cr[i+1:], 10, 64); perr == nil {
+				session.cencTotalOrig = t
+			}
+		}
+	}
+	if session.cencTotalOrig == 0 {
+		session.cencTotalOrig = headResp.ContentLength
+	}
+	mdatBox, ok := findBox(headerBytes, "mdat")
+	if !ok {
+		// 前 32MB 内无 mdat：moov 可能在文件末尾，超出当前支持范围
+		return fallback("moov_or_mdat_out_of_head")
+	}
+	mdatOff := mdatBox.offset
+	headerPart := headerBytes[:mdatOff]
+	idx, err := parseCENCIndex(headerPart)
+	if err != nil {
+		return fallback("parse:" + err.Error())
+	}
+	idx.key = session.cencKey
+	moovBox, ok := findBox(headerPart, "moov")
+	if !ok {
+		return fallback("moov_not_found")
+	}
+	origMoov := headerPart[moovBox.offset : moovBox.offset+moovBox.size]
+	strippedMoov, _, err := stripCENCBoxes(origMoov)
+	if err != nil {
+		return fallback("strip:" + err.Error())
+	}
+	// moov 与 mdat 之间可能存在 free 等间隔 box（如 faststart 重排后）。
+	// 输出头只保留 moov 前的字节 + strippedMoov + mdat header，间隔被丢弃，
+	// 需再把 stco/co64 偏移减去这段 gap，否则播放器定位到的 sample 全部错位。
+	gap := mdatOff - (moovBox.offset + moovBox.size)
+	if gap != 0 {
+		strippedMoov, err = adjustStcoOffsets(strippedMoov, -gap)
+		if err != nil {
+			return fallback("adjust_stco:" + err.Error())
+		}
+	}
+	// 构造 mdat box header（CTR 解密不改变大小，payload 大小与原文件一致）
+	mdatPayloadSize := session.cencTotalOrig - mdatOff - 8
+	mdatHeader := make([]byte, 8)
+	binary.BigEndian.PutUint32(mdatHeader[0:4], uint32(8+mdatPayloadSize))
+	copy(mdatHeader[4:8], []byte("mdat"))
+	cencHeader := make([]byte, int(moovBox.offset)+len(strippedMoov)+8)
+	copy(cencHeader, headerPart[:moovBox.offset])
+	copy(cencHeader[moovBox.offset:], strippedMoov)
+	copy(cencHeader[int(moovBox.offset)+len(strippedMoov):], mdatHeader)
+	session.cencIdx = idx
+	session.cencHeader = cencHeader
+	session.cencMdatOut = int64(len(cencHeader))
+	session.cencMdatOrig = mdatOff + 8 // 指向 mdat payload 起始（跳过 8 字节 header）
+	session.cencReady = true
+	trackCount, sampleCount := 0, 0
+	for _, track := range idx.tracks {
+		trackCount++
+		sampleCount += len(track.samples)
+	}
+	detail := fmt.Sprintf("tracks=%d samples=%d header_out=%d mdat_orig=%d total=%d",
+		trackCount, sampleCount, len(cencHeader), session.cencMdatOrig, session.cencTotalOrig)
+	cencPlatformLog("ready session=" + session.diagnosticID + " " + detail)
+	stream.nativeLog(info, "cenc_decrypt_ready", media.URL, detail, 0, "video/mp4")
+	return true
 }
 
 func (stream *nativeStreamServer) nativeCancel(session *nativeStreamSession, reason string) {
@@ -135,11 +293,45 @@ func (stream *nativeStreamServer) nativeCancel(session *nativeStreamSession, rea
 
 func (stream *nativeStreamServer) nativeRelease(token string) {
 	stream.mu.Lock()
-	if session := stream.sessions[token]; session != nil {
+	session := stream.sessions[token]
+	ready := session != nil && session.cencReady
+	if session != nil {
 		stream.nativeCancel(session, "release")
 		delete(stream.sessions, token)
 	}
 	stream.mu.Unlock()
+	// 汇总放到锁外异步等待在途请求落账：不阻塞平台线程，并保证 session_end 不早于
+	// 最后一笔 decrypt 计数（Add 与 Wait 分别在 nativeServe/nativeRelease 的 stream.mu 临界区内串行化）。
+	if ready {
+		go session.emitCENCSessionEnd(3 * time.Second)
+	}
+}
+
+// cencSummary 等待所有在途 HTTP 请求落账后返回 CENC 解密累计计数。
+// complete=false 表示超过 wait 仍有请求未结束，返回值为 teardown 时刻快照。
+func (session *nativeStreamSession) cencSummary(wait time.Duration) (serves, samples, decrypted int64, complete bool) {
+	done := make(chan struct{})
+	go func() {
+		session.serveWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		complete = true
+	case <-time.After(wait):
+	}
+	return session.cencServes.Load(), session.cencSamples.Load(), session.cencBytes.Load(), complete
+}
+
+// emitCENCSessionEnd 输出会话汇总；在途请求迟迟不落账时标注快照语义（Issue 1）。
+func (session *nativeStreamSession) emitCENCSessionEnd(wait time.Duration) {
+	serves, samples, decrypted, complete := session.cencSummary(wait)
+	message := fmt.Sprintf("session_end session=%s requests=%d samples=%d bytes=%d",
+		session.diagnosticID, serves, samples, decrypted)
+	if !complete {
+		message += " inflight=1 snapshot=1"
+	}
+	cencPlatformLog(message)
 }
 
 func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStreamSession, asset nativeStreamAsset) string {
@@ -261,12 +453,14 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	session := stream.sessions[parts[0]]
 	if session != nil {
 		session.lastUsed = time.Now()
+		session.serveWG.Add(1) // 与 nativeRelease 的 Wait 同受 stream.mu 串行化
 	}
 	stream.mu.Unlock()
 	if session == nil {
 		http.Error(writer, "播放已结束", http.StatusGone)
 		return
 	}
+	defer session.serveWG.Done()
 	session.mu.Lock()
 	asset, found := session.assets[parts[1]]
 	session.mu.Unlock()
@@ -379,6 +573,176 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		_, _ = io.WriteString(writer, rewritten)
 		return
 	}
+	// CENC 代理解密分支：红果 CENC-AES-CTR 视频由 Go 侧解密，输出明文 MP4 给播放器
+	if len(session.cencKey) > 0 && !playlist {
+		session.mu.Lock()
+		// nativePrepareCENC 已在 nativeOpen 时完成预判：进入本分支即 cencReady=true
+		// （prepare 失败会清空 cencKey 回退 libmpv），此处直接读取索引与头。
+		idx := session.cencIdx
+		cencHeader := session.cencHeader
+		cencMdatOut := session.cencMdatOut
+		cencMdatOrig := session.cencMdatOrig
+		totalOrig := session.cencTotalOrig
+		session.mu.Unlock()
+
+		mdatSize := totalOrig - cencMdatOrig
+		totalOut := cencMdatOut + mdatSize
+
+		reqStart, reqEnd, hasRange, satisfiable := parseCENCRange(request.Header.Get("Range"), totalOut)
+		if !satisfiable {
+			writer.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", totalOut))
+			writer.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+
+		failCENC := func(reason string) {
+			cencPlatformLog("failed session=" + session.diagnosticID + " error=" + reason)
+			stream.nativeLog(info, "cenc_decrypt_failed", asset.address, "reason="+reason, 0, "video/mp4")
+			http.Error(writer, "CENC 解密失败", http.StatusBadGateway)
+		}
+
+		// mdat 区间必须在写响应头之前完成拉取与解密：上游失败/短响应时返回 502，
+		// 绝不能在已 flush 206/Content-Length 后向播放器输出零填充字节。
+		var mdatPlain []byte
+		var decryptedSamples, decryptedBytes int64
+		if reqEnd > cencMdatOut && request.Method == http.MethodGet {
+			mStart := reqStart
+			if mStart < cencMdatOut {
+				mStart = cencMdatOut
+			}
+			relStart := mStart - cencMdatOut
+			relEnd := reqEnd - cencMdatOut
+			// 找到所有与 [relStart, relEnd) 重叠的 sample，确定需拉取的最小原始区间
+			var fetchMin, fetchMax int64 = -1, 0
+			for _, track := range idx.tracks {
+				for _, s := range track.samples {
+					sEnd := s.offset + s.size
+					if sEnd <= relStart || s.offset >= relEnd {
+						continue
+					}
+					if fetchMin < 0 || s.offset < fetchMin {
+						fetchMin = s.offset
+					}
+					if sEnd > fetchMax {
+						fetchMax = sEnd
+					}
+				}
+			}
+			if fetchMin < 0 {
+				failCENC("mdat_no_sample")
+				return
+			}
+			origFetchStart := cencMdatOrig + fetchMin
+			origFetchEnd := cencMdatOrig + fetchMax
+			// asset.address 已在本请求上方的透传探测中成功构造请求，此处不会再失败。
+			mdatReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, asset.address, nil)
+			mdatReq.Header.Set("User-Agent", userAgent)
+			mdatReq.Header.Set("Referer", session.referer)
+			mdatReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", origFetchStart, origFetchEnd-1))
+			mdatResp, err := stream.nativeRequest(mdatReq)
+			if err != nil {
+				failCENC("mdat_fetch:" + nativeStreamError(err))
+				return
+			}
+			mdatBytes, readErr := io.ReadAll(mdatResp.Body)
+			mdatResp.Body.Close()
+			if readErr != nil {
+				failCENC("mdat_read:" + nativeStreamError(readErr))
+				return
+			}
+			if mdatResp.StatusCode != http.StatusOK && mdatResp.StatusCode != http.StatusPartialContent {
+				failCENC(fmt.Sprintf("mdat_upstream_status=%d", mdatResp.StatusCode))
+				return
+			}
+			// 200 表示上游忽略 Range 返回整文件，裁出请求区间；206 直接按区间体使用
+			if mdatResp.StatusCode == http.StatusOK {
+				if int64(len(mdatBytes)) < origFetchEnd {
+					failCENC("mdat_short_body")
+					return
+				}
+				mdatBytes = mdatBytes[origFetchStart:origFetchEnd]
+			}
+			if int64(len(mdatBytes)) < fetchMax-fetchMin {
+				failCENC("mdat_short_body")
+				return
+			}
+			out := make([]byte, relEnd-relStart)
+			var decryptErr error
+			for _, track := range idx.tracks {
+				for _, s := range track.samples {
+					sEnd := s.offset + s.size
+					if sEnd <= relStart || s.offset >= relEnd {
+						continue
+					}
+					// fetch 窗口由重叠 sample 的最小/最大偏移计算，且上方已校验响应体
+					// 长度 >= fetchMax-fetchMin，sample 切片必在 mdatBytes 范围内。
+					sampleOffInFetch := s.offset - fetchMin
+					sampleData := mdatBytes[sampleOffInFetch : sampleOffInFetch+s.size]
+					plain, dErr := decryptSample(sampleData, s.iv, idx.key)
+					if dErr != nil {
+						decryptErr = dErr
+						break
+					}
+					decryptedSamples++
+					decryptedBytes += s.size
+					ovStart := s.offset
+					if ovStart < relStart {
+						ovStart = relStart
+					}
+					ovEnd := sEnd
+					if ovEnd > relEnd {
+						ovEnd = relEnd
+					}
+					copy(out[ovStart-relStart:ovEnd-relStart], plain[ovStart-s.offset:ovEnd-s.offset])
+				}
+				if decryptErr != nil {
+					break
+				}
+			}
+			if decryptErr != nil {
+				failCENC("mdat_decrypt:" + decryptErr.Error())
+				return
+			}
+			mdatPlain = out
+		}
+
+		// 上游数据已就绪，开始写响应头与响应体
+		writer.Header().Set("Content-Type", "video/mp4")
+		writer.Header().Set("Accept-Ranges", "bytes")
+		if hasRange {
+			writer.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", reqStart, reqEnd-1, totalOut))
+		}
+		writer.Header().Set("Content-Length", strconv.FormatInt(reqEnd-reqStart, 10))
+		if hasRange {
+			writer.WriteHeader(http.StatusPartialContent)
+		} else {
+			writer.WriteHeader(http.StatusOK)
+		}
+		if request.Method == http.MethodHead {
+			return
+		}
+
+		// header 区间（ftyp + 剥离后 moov）
+		if reqStart < cencMdatOut {
+			hEnd := reqEnd
+			if hEnd > cencMdatOut {
+				hEnd = cencMdatOut
+			}
+			_, _ = writer.Write(cencHeader[reqStart:hEnd])
+		}
+		// mdat 明文字节
+		if mdatPlain != nil {
+			_, _ = writer.Write(mdatPlain)
+		}
+		if decryptedSamples > 0 {
+			serves := session.cencServes.Add(1)
+			samplesTotal := session.cencSamples.Add(decryptedSamples)
+			bytesTotal := session.cencBytes.Add(decryptedBytes)
+			cencPlatformLog(fmt.Sprintf("decrypt session=%s req=%d range=%d-%d samples=%d cum_samples=%d cum_bytes=%d",
+				session.diagnosticID, serves, reqStart, reqEnd, decryptedSamples, samplesTotal, bytesTotal))
+		}
+		return
+	}
 	for _, name := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
 		if value := response.Header.Get(name); value != "" {
 			writer.Header().Set(name, value)
@@ -388,4 +752,83 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	if request.Method == http.MethodGet {
 		_, _ = io.Copy(writer, reader)
 	}
+}
+
+// parseCENCRange 按 RFC 7233 解析单个 bytes 区间并映射到输出文件的半开区间 [start,end)。
+// 返回值：
+//   - hasRange=false：无 Range 头或头畸形（无法解析出任一合法边界），按全量 200 处理
+//   - hasRange=true, satisfiable=true：合法区间（含 bytes=N- 开区间、bytes=-N 后缀区间）
+//   - satisfiable=false：区间起点越过文件末尾，调用方应返回 416
+//
+// 多区间（逗号分隔）只取首个；不支持 multipart/byteranges。
+func parseCENCRange(rangeHeader string, total int64) (start, end int64, hasRange, satisfiable bool) {
+	const prefix = "bytes="
+	if rangeHeader == "" || !strings.HasPrefix(rangeHeader, prefix) {
+		return 0, total, false, true
+	}
+	spec := strings.TrimSpace(strings.TrimPrefix(rangeHeader, prefix))
+	if comma := strings.IndexByte(spec, ','); comma >= 0 {
+		spec = strings.TrimSpace(spec[:comma])
+	}
+	dash := strings.IndexByte(spec, '-')
+	if dash < 0 {
+		return 0, total, false, true
+	}
+	startStr := strings.TrimSpace(spec[:dash])
+	endStr := strings.TrimSpace(spec[dash+1:])
+	switch {
+	case startStr == "" && endStr == "":
+		return 0, total, false, true
+	case startStr == "":
+		// 后缀区间 bytes=-N：输出末尾 N 字节；N<=0 视为畸形
+		n, err := strconv.ParseInt(endStr, 10, 64)
+		if err != nil || n <= 0 {
+			return 0, total, false, true
+		}
+		if n > total {
+			n = total
+		}
+		return total - n, total, true, true
+	default:
+		first, err := strconv.ParseInt(startStr, 10, 64)
+		if err != nil || first < 0 {
+			return 0, total, false, true
+		}
+		if first >= total {
+			return 0, 0, true, false
+		}
+		last := total - 1 // bytes=N- 开区间
+		if endStr != "" {
+			if v, err := strconv.ParseInt(endStr, 10, 64); err == nil && v >= first {
+				last = v
+			}
+		}
+		if last >= total {
+			last = total - 1
+		}
+		return first, last + 1, true, true
+	}
+}
+
+// parseContentRangeSpan 解析 Content-Range 响应头的 "bytes start-end/total" 区间。
+// 仅用于在缺失 Content-Length 时校验 prepare 头部响应体的完整性；无法解析时 ok=false。
+func parseContentRangeSpan(contentRange string) (start, end int64, ok bool) {
+	const prefix = "bytes "
+	if !strings.HasPrefix(contentRange, prefix) {
+		return 0, 0, false
+	}
+	spec := strings.TrimPrefix(contentRange, prefix)
+	if i := strings.IndexByte(spec, '/'); i >= 0 {
+		spec = spec[:i]
+	}
+	dash := strings.IndexByte(spec, '-')
+	if dash < 0 {
+		return 0, 0, false
+	}
+	s, errS := strconv.ParseInt(strings.TrimSpace(spec[:dash]), 10, 64)
+	e, errE := strconv.ParseInt(strings.TrimSpace(spec[dash+1:]), 10, 64)
+	if errS != nil || errE != nil || e < s {
+		return 0, 0, false
+	}
+	return s, e, true
 }

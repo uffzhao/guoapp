@@ -119,6 +119,8 @@ type nativeInput struct {
 	Sequence        int64                   `json:"sequence"`
 	Force           bool                    `json:"force"`
 	Version         string                  `json:"version"`
+	TargetURL       string                  `json:"targetUrl"`
+	CastToken       string                  `json:"castToken"`
 }
 
 type nativeCatalogResult struct {
@@ -167,6 +169,7 @@ type nativeEngine struct {
 	catalogSaveError error
 	covers           *nativeCoverCache
 	stream           *nativeStreamServer
+	castLan          *castLanExit
 	playbacks        map[string]nativePlaybackChoice
 	playbackMu       sync.Mutex
 	playbackSequence int64
@@ -452,6 +455,14 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "release":
 		engine.nativeReleasePlayback(input.Session)
 		return true, nil
+	case "castLanStart":
+		return engine.castLanStart()
+	case "castLanStop":
+		return true, engine.castLanStop()
+	case "castLanOpen":
+		return engine.castLanOpen(input.TargetURL)
+	case "castLanRelease":
+		return true, engine.castLanRelease(input.CastToken)
 	case "checkUpdate":
 		return engine.checkUpdate(ctx, input.Version)
 	case "reportUsage":

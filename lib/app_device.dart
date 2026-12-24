@@ -7,8 +7,13 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'core_bridge.dart';
 
 class AppDevice {
-  const AppDevice({this.television = false, this.version = ''});
+  const AppDevice({
+    this.television = false,
+    this.emulator = false,
+    this.version = '',
+  });
   final bool television;
+  final bool emulator;
   final String version;
   static const channel = MethodChannel('duanju/device');
   static var _televisionMode = false;
@@ -34,6 +39,7 @@ class AppDevice {
       final version = data?['version'];
       return AppDevice(
         television: television,
+        emulator: data?['emulator'] == true,
         version: version is String && version.isNotEmpty
             ? version
             : fallback.version,

@@ -197,6 +197,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       ]),
       index: index,
       position: position,
+      emulator: AppScope.of(context).emulator,
       preopen: widget.store.playbackPreferences.preopens(
         television: AppScope.of(context).television,
       ),

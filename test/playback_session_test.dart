@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/models.dart';
+import 'package:duanju_app/playback_preferences.dart';
 import 'package:duanju_app/playback_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
@@ -180,6 +181,146 @@ void main() {
     expect(player.opened.last.start, _seconds(20));
     expect(session.ready, isTrue);
     expect(repository.released, contains('session-1'));
+  });
+
+  group('casting handoff', () {
+    test('currentPlan exposes the playing plan for the cast sender to borrow',
+        () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, _) = await _open(repository, store);
+
+      final plan = session.currentPlan;
+      expect(plan, isNotNull);
+      expect(plan!.url, 'https://media.test/1.m3u8');
+      expect(plan.session, 'session-1');
+    });
+
+    test('pauseForCasting pauses the local player but keeps the Go session',
+        () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+      expect(player.state.playing, isTrue);
+
+      session.pauseForCasting();
+      await pumpEventQueue();
+
+      expect(session.paused, isTrue);
+      expect(player.state.playing, isFalse);
+      expect(player.opened, hasLength(1));
+      // The borrowed session must survive the whole cast session.
+      expect(repository.released, isNot(contains('session-1')));
+
+      // The stall watchdog treats an intentional pause as healthy: advancing
+      // time without position progress must not trigger route recovery.
+      player.progress(_seconds(5), duration: _seconds(100));
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(repository.fallbacks, 0);
+      expect(player.opened, hasLength(1));
+    });
+
+    test('pauseForCasting is a no-op after the session is closed', () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+      expect(player.state.playing, isTrue);
+
+      _close(session);
+      session.pauseForCasting();
+      await pumpEventQueue();
+
+      // Disposal does not pause FakePlayer, so a still-playing state here proves
+      // pauseForCasting returned at its guard instead of pausing the player.
+      expect(player.state.playing, isTrue);
+    });
+
+    test(
+        'resumeAfterCasting seeks the same episode to the TV position and '
+        'resumes without rebuilding the session', () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+      session.pauseForCasting();
+      await pumpEventQueue();
+      expect(session.paused, isTrue);
+      final openedBefore = player.opened.length;
+
+      await session.resumeAfterCasting(
+        episodeIndex: 0,
+        position: const Duration(seconds: 42),
+      );
+      await pumpEventQueue();
+
+      expect(session.paused, isFalse);
+      expect(player.state.playing, isTrue);
+      expect(player.seeks, contains(const Duration(seconds: 42)));
+      // Same episode: no new media open and the borrowed session stays alive.
+      expect(player.opened, hasLength(openedBefore));
+      expect(repository.released, isNot(contains('session-1')));
+    });
+
+    test(
+        'resumeAfterCasting switches episodes through play() at the TV '
+        'position when casting advanced to a later episode', () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+      session.pauseForCasting();
+      await pumpEventQueue();
+
+      await session.resumeAfterCasting(
+        episodeIndex: 1,
+        position: const Duration(seconds: 10),
+      );
+      await pumpEventQueue();
+
+      expect(session.index, 1);
+      expect(player.state.playing, isTrue);
+      expect(player.opened.last.start, _seconds(10));
+      expect(repository.resolved.last, (episode: 2, quality: 0));
+    });
+
+    test('resumeAfterCasting is a no-op after the session is closed',
+        () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+
+      _close(session);
+      await session.resumeAfterCasting(
+        episodeIndex: 0,
+        position: const Duration(seconds: 42),
+      );
+      await pumpEventQueue();
+
+      expect(player.seeks, isEmpty);
+      expect(player.state.playing, isTrue);
+    });
+
+    test('resumeAfterCasting ignores an out-of-range episode index', () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      await _settle(player);
+      session.pauseForCasting();
+      await pumpEventQueue();
+
+      await session.resumeAfterCasting(
+        episodeIndex: 99,
+        position: const Duration(seconds: 42),
+      );
+      await pumpEventQueue();
+
+      expect(session.paused, isTrue);
+      expect(player.seeks, isEmpty);
+      expect(player.state.playing, isFalse);
+    });
   });
 
   test('a quality change is saved and reloads where it was', () async {
@@ -487,5 +628,87 @@ void main() {
     expect(session.stalled, isTrue);
     player.buffer(false);
     expect(session.stalled, isFalse);
+  });
+
+  group('resolveHwdec', () {
+    const android = (isAndroid: true, isIOS: false, isMacOS: false, isWindows: false);
+    const ios = (isAndroid: false, isIOS: true, isMacOS: false, isWindows: false);
+    const macOS = (isAndroid: false, isIOS: false, isMacOS: true, isWindows: false);
+    const windows = (isAndroid: false, isIOS: false, isMacOS: false, isWindows: true);
+    const linux = (isAndroid: false, isIOS: false, isMacOS: false, isWindows: false);
+
+    String? hwdec(
+      TelevisionDecoder decoder, {
+      required bool emulator,
+      required ({bool isAndroid, bool isIOS, bool isMacOS, bool isWindows}) p,
+    }) =>
+        resolveHwdec(
+          decoder,
+          isAndroid: p.isAndroid,
+          isIOS: p.isIOS,
+          isMacOS: p.isMacOS,
+          isWindows: p.isWindows,
+          isEmulator: emulator,
+        );
+
+    test('android emulator default falls back to mediacodec (surface)', () {
+      expect(
+        hwdec(TelevisionDecoder.optimized, emulator: true, p: android),
+        'mediacodec',
+      );
+    });
+
+    test('android real device default stays auto-safe (unchanged)', () {
+      expect(
+        hwdec(TelevisionDecoder.optimized, emulator: false, p: android),
+        'auto-safe',
+      );
+    });
+
+    test('android emulator respects explicit hardware choice (not overridden)', () {
+      expect(
+        hwdec(TelevisionDecoder.hardware, emulator: true, p: android),
+        'mediacodec-copy',
+      );
+    });
+
+    test('android emulator respects explicit software choice (not overridden)', () {
+      expect(
+        hwdec(TelevisionDecoder.software, emulator: true, p: android),
+        'no',
+      );
+    });
+
+    test('android real device hardware/software unchanged', () {
+      expect(
+        hwdec(TelevisionDecoder.hardware, emulator: false, p: android),
+        'mediacodec-copy',
+      );
+      expect(
+        hwdec(TelevisionDecoder.software, emulator: false, p: android),
+        'no',
+      );
+    });
+
+    test('non-android platforms ignore emulator flag and stay unchanged', () {
+      expect(hwdec(TelevisionDecoder.optimized, emulator: true, p: ios), isNull);
+      expect(
+        hwdec(TelevisionDecoder.hardware, emulator: true, p: ios),
+        'videotoolbox-copy',
+      );
+      expect(
+        hwdec(TelevisionDecoder.optimized, emulator: true, p: macOS),
+        'auto-safe',
+      );
+      expect(
+        hwdec(TelevisionDecoder.hardware, emulator: true, p: macOS),
+        'videotoolbox-copy',
+      );
+      expect(
+        hwdec(TelevisionDecoder.optimized, emulator: true, p: windows),
+        'd3d11va-copy',
+      );
+      expect(hwdec(TelevisionDecoder.optimized, emulator: true, p: linux), isNull);
+    });
   });
 }

@@ -1,2 +1,5 @@
 #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
 #include "Generated.xcconfig"
+// Optional local-only Multicast Networking switch (gitignored; see
+// CastMulticast.local.xcconfig.example). Missing file is silently ignored.
+#include? "CastMulticast.local.xcconfig"

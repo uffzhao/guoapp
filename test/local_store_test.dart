@@ -578,4 +578,54 @@ void main() {
       },
     );
   });
+
+  group('cast virtual receiver preference', () {
+    test('defaults to off', () async {
+      final store = await _open();
+      expect(store.castVirtualReceiver, isFalse);
+    });
+
+    test('persists the enabled flag, notifies, and survives restart', () async {
+      final store = await _open();
+      var notifications = 0;
+      store.addListener(() => notifications++);
+
+      await store.setCastVirtualReceiver(true);
+      expect(store.castVirtualReceiver, isTrue);
+      expect(store.preferences.getBool('castVirtualReceiver'), isTrue);
+      expect(notifications, 1);
+
+      await store.setCastVirtualReceiver(false);
+      expect(store.castVirtualReceiver, isFalse);
+      expect(notifications, 2);
+
+      final restarted = await restartStore(store);
+      expect(restarted.castVirtualReceiver, isFalse);
+    });
+  });
+
+  group('cast resume on disconnect preference', () {
+    test('defaults to off', () async {
+      final store = await _open();
+      expect(store.castResumeOnDisconnect, isFalse);
+    });
+
+    test('persists the enabled flag, notifies, and survives restart', () async {
+      final store = await _open();
+      var notifications = 0;
+      store.addListener(() => notifications++);
+
+      await store.setCastResumeOnDisconnect(true);
+      expect(store.castResumeOnDisconnect, isTrue);
+      expect(store.preferences.getBool('castResumeOnDisconnect'), isTrue);
+      expect(notifications, 1);
+
+      await store.setCastResumeOnDisconnect(false);
+      expect(store.castResumeOnDisconnect, isFalse);
+      expect(notifications, 2);
+
+      final restarted = await restartStore(store);
+      expect(restarted.castResumeOnDisconnect, isFalse);
+    });
+  });
 }

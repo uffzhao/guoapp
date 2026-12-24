@@ -1,0 +1,13 @@
+// Optional, machine-local switch for physical SSDP multicast discovery.
+//
+// The Multicast Networking capability requires manual Apple approval for
+// App ID com.duanju.duanjuApp. Until approval lands, this switch must stay
+// off so automatic signing keeps working.
+//
+// Enable locally (file is gitignored, never commit it):
+//   cp ios/Flutter/CastMulticast.local.xcconfig.example \
+//      ios/Flutter/CastMulticast.local.xcconfig
+//
+// Both Debug.xcconfig and Release.xcconfig optionally include the local
+// file; build settings are relative to SRCROOT (the ios/ directory).
+CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements

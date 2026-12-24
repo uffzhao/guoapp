@@ -35,6 +35,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Log
 import android.util.Rational
 import android.view.InputDevice
 import android.view.OrientationEventListener
@@ -296,8 +297,19 @@ class MainActivity : FlutterActivity() {
                 channel.setMethodCallHandler { call, result ->
                     when (call.method) {
                         "deviceInfo" -> {
+                            val emulator = isEmulatorDevice()
+                            Log.i(
+                                "DuanjuDevice",
+                                "deviceInfo emulator=$emulator hardware=${Build.HARDWARE} brand=${Build.BRAND}",
+                            )
                             val version = packageManager.getPackageInfo(packageName, 0).versionName
-                            result.success(mapOf("television" to isTelevisionDevice(), "version" to version))
+                            result.success(
+                                mapOf(
+                                    "television" to isTelevisionDevice(),
+                                    "emulator" to emulator,
+                                    "version" to version,
+                                ),
+                            )
                         }
                         "setTelevisionMode" -> {
                             val enabled = call.argument<Boolean>("enabled")

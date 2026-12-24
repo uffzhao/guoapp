@@ -33,6 +33,31 @@ String _diagnostic(Object error) {
   return text.length > 300 ? text.substring(0, 300) : text;
 }
 
+/// 解析实际下发给 mpv 的 `hwdec` 值。
+///
+/// 真机与非 Android 平台与既有逻辑逐行等价；仅在「Android 模拟器 + 用户未手动
+/// 选择解码器（[TelevisionDecoder.optimized]）」时回退为 `mediacodec`（surface
+/// 模式），配合 `vo=mediacodec_embed` 绕过模拟器 gfxstream 的 EGL 建上下文失败。
+///
+/// 用户显式选择 `hardware`/`software` 时一律尊重，不被模拟器回退覆盖。
+String? resolveHwdec(
+  TelevisionDecoder decoder, {
+  required bool isAndroid,
+  required bool isIOS,
+  required bool isMacOS,
+  required bool isWindows,
+  required bool isEmulator,
+}) =>
+    switch (decoder) {
+      TelevisionDecoder.software => 'no',
+      TelevisionDecoder.hardware when isAndroid => 'mediacodec-copy',
+      TelevisionDecoder.hardware when isIOS || isMacOS => 'videotoolbox-copy',
+      _ when isWindows => 'd3d11va-copy',
+      _ when isAndroid => isEmulator ? 'mediacodec' : 'auto-safe',
+      _ when isMacOS => 'auto-safe',
+      _ => null,
+    };
+
 class PlaybackSession extends ChangeNotifier {
   PlaybackSession({
     required this.repository,
@@ -40,6 +65,7 @@ class PlaybackSession extends ChangeNotifier {
     required this.detail,
     required this._player,
     this._standby,
+    this.emulator = false,
     required int index,
     double position = 0,
     bool autoplay = true,
@@ -119,6 +145,9 @@ class PlaybackSession extends ChangeNotifier {
   final AppRepository repository;
   final LocalStore store;
   final DramaDetail detail;
+
+  /// 是否运行于 Android 模拟器；Task 5 的模拟器专用解码/vo 回退以此门控。
+  final bool emulator;
   Player _player;
   Player? _standby;
   late final DanmakuController danmaku;
@@ -199,6 +228,12 @@ class PlaybackSession extends ChangeNotifier {
   bool get danmakuEnabled => _danmakuEnabled;
   bool get hasPrevious => _index > 0;
   bool get hasNext => _index + 1 < detail.episodes.length;
+
+  /// 当前下发给本机播放器的播放计划（只读）。
+  ///
+  /// 投屏首集借入复用其明文代理 URL；CastService 不释放该会话，归还时机仍
+  /// 归本 [PlaybackSession]。
+  PlaybackPlan? get currentPlan => _plan;
   String get qualityLabel {
     final plan = _plan;
     if (plan?.local == true) return '本地原画';
@@ -430,16 +465,14 @@ class PlaybackSession extends ChangeNotifier {
   Future<void> _configure(Player target, PlaybackPlan plan) async {
     final platform = target.platform;
     if (platform is! NativePlayer) return;
-    final hwdec = switch (store.playbackPreferences.televisionDecoder) {
-      TelevisionDecoder.software => 'no',
-      TelevisionDecoder.hardware when Platform.isAndroid => 'mediacodec-copy',
-      TelevisionDecoder.hardware when Platform.isIOS || Platform.isMacOS =>
-        'videotoolbox-copy',
-      _ when Platform.isWindows => 'd3d11va-copy',
-      _ when Platform.isAndroid => 'auto-safe',
-      _ when Platform.isMacOS => 'auto-safe',
-      _ => null,
-    };
+    final hwdec = resolveHwdec(
+      store.playbackPreferences.televisionDecoder,
+      isAndroid: Platform.isAndroid,
+      isIOS: Platform.isIOS,
+      isMacOS: Platform.isMacOS,
+      isWindows: Platform.isWindows,
+      isEmulator: emulator,
+    );
     if (hwdec != null) await platform.setProperty('hwdec', hwdec);
     if (Platform.isAndroid) {
       await platform.setProperty('hwdec-codecs', 'all');
@@ -759,6 +792,45 @@ class PlaybackSession extends ChangeNotifier {
       unawaited(player.playOrPause());
     }
     if (!_playIntent) unawaited(saveProgress());
+    _syncDanmaku();
+  }
+
+  /// 投屏连接成功后暂停本机播放，但保留会话与播放计划（手机转为遥控器）。
+  ///
+  /// 只走 [togglePlayback] 的暂停语义（[_playIntent]=false + player.pause），
+  /// 不 stop、不 release Go 会话；看门狗因 `playing && _playIntent` 为 false
+  /// 不会判定为卡顿换路。断开投屏后是否自动续播由投屏流程另行决定。
+  void pauseForCasting() {
+    if (_closed || !ready) return;
+    endBoost();
+    _playIntent = false;
+    _health.reset();
+    unawaited(player.pause());
+    unawaited(saveProgress());
+    _syncDanmaku();
+  }
+
+  /// 断开投屏后把本机播放恢复到电视端的最后进度（仅在用户开启续播偏好时由
+  /// 播放页调用）。[episodeIndex] 为电视端最后播放的集（投屏期间可能切过集），
+  /// [position] 为最后回读位置。
+  ///
+  /// 同集只 seek 并恢复播放意图，不重建 Go 会话；跨集复用 [play] 的换集链路
+  /// 重新 resolve。关闭态或非法集序号静默忽略。
+  Future<void> resumeAfterCasting({
+    required int episodeIndex,
+    required Duration position,
+  }) async {
+    if (_closed || !ready) return;
+    if (episodeIndex < 0 || episodeIndex >= detail.episodes.length) return;
+    endBoost();
+    _health.reset();
+    if (episodeIndex != _index) {
+      await play(episodeIndex, position: position.inMilliseconds / 1000.0);
+      return;
+    }
+    _playIntent = true;
+    await seekTo(position);
+    await player.play();
     _syncDanmaku();
   }
 

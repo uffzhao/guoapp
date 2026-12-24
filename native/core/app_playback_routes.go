@@ -19,6 +19,16 @@ type nativePlaybackChoice struct {
 	created       time.Time
 }
 
+// nativeCENCDecryptionKey 返回传给播放器的 decryption_key。
+// 红果 CENC 视频由 Go 本地代理解密，故返回空字符串，播放器不再持有密钥。
+// 回退场景（subsample / moov 在后等不支持变体）由调用处预判后覆盖为 hex 密钥。
+func nativeCENCDecryptionKey(cencKey []byte) string {
+	if len(cencKey) == 0 {
+		return ""
+	}
+	return "" // CENC 由 Go 代理解密，不向 libmpv 传 decryption_key
+}
+
 func nativePlaybackChoices(media providerMedia, quality int) nativePlaybackChoice {
 	choice := nativePlaybackChoice{qualities: []int{}}
 	seen := map[string]bool{}
@@ -74,7 +84,7 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 	plan := nativePlan{
 		DanmakuID: choice.danmakuVideo,
 		URL:       media.URL, Headers: map[string]string{"User-Agent": userAgent, "Referer": media.Referer},
-		Key: hex.EncodeToString(media.CENCKey), Quality: media.Quality, Qualities: choice.qualities,
+		Key: nativeCENCDecryptionKey(media.CENCKey), Quality: media.Quality, Qualities: choice.qualities,
 		RouteIndex: choice.index, RouteCount: len(choice.media), Session: hex.EncodeToString(tokenBytes),
 	}
 	if media.credentials != nil && !media.credentials.expires.IsZero() {
@@ -94,7 +104,11 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 		if err != nil {
 			return nativePlan{}, err
 		}
-		plan.URL, choice.streamSession = stream.nativeOpen(media)
+		var cencProxied bool
+		plan.URL, choice.streamSession, cencProxied = stream.nativeOpen(media)
+		if len(media.CENCKey) > 0 && !cencProxied {
+			plan.Key = hex.EncodeToString(media.CENCKey) // 回退：代理解密不支持，由 libmpv 解密
+		}
 	}
 	choice.created = time.Now()
 	engine.mu.Lock()
